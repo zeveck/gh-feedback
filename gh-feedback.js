@@ -495,6 +495,29 @@ async function toPng(blob) {
     canvas.toBlob(b => (b ? resolve(b) : reject(new Error('PNG encode failed'))), 'image/png'));
 }
 
+/**
+ * Proxy mode with send-screenshot: the picture as a JPEG data: URL, at most
+ * 1600 px on its longer side, made smaller until it fits the worker's limit.
+ */
+async function toUploadDataUrl(blob, maxBytes = 1_400_000) {
+  const bmp = await createImageBitmap(blob);
+  try {
+    for (const [side, quality] of [[1600, 0.85], [1280, 0.75], [960, 0.65], [640, 0.6]]) {
+      const scale = Math.min(1, side / Math.max(bmp.width, bmp.height));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(bmp.width * scale));
+      canvas.height = Math.max(1, Math.round(bmp.height * scale));
+      const g = canvas.getContext('2d');
+      g.fillStyle = '#fff';             // JPEG has no transparency
+      g.fillRect(0, 0, canvas.width, canvas.height);
+      g.drawImage(bmp, 0, 0, canvas.width, canvas.height);
+      const url = canvas.toDataURL('image/jpeg', quality);
+      if (url.startsWith('data:image/jpeg;base64,') && (url.length - 23) * 3 / 4 <= maxBytes) return url;
+    }
+    return null;
+  } finally { bmp.close?.(); }
+}
+
 function canCopyImage() {
   return typeof ClipboardItem !== 'undefined' && !!navigator.clipboard?.write &&
     (typeof ClipboardItem.supports !== 'function' || ClipboardItem.supports('image/png'));
@@ -529,7 +552,7 @@ function esc(str) {
 
 class GhFeedback extends HTMLElement {
   static get observedAttributes() {
-    return ['repo', 'endpoint', 'token', 'position', 'theme', 'labels', 'button-text', 'trigger', 'no-severity', 'no-type-icons', 'icon', 'size', 'color', 'popup-color', 'types', 'border-color', 'border-width', 'border-radius', 'mode', 'template', 'template-field', 'heading'];
+    return ['repo', 'endpoint', 'send-screenshot', 'token', 'position', 'theme', 'labels', 'button-text', 'trigger', 'no-severity', 'no-type-icons', 'icon', 'size', 'color', 'popup-color', 'types', 'border-color', 'border-width', 'border-radius', 'mode', 'template', 'template-field', 'heading'];
   }
 
   constructor() {
@@ -973,10 +996,15 @@ class GhFeedback extends HTMLElement {
     });
   }
 
-  /** Link mode: ask the page for a screenshot now, before the popup covers anything. */
+  /** Proxy mode with send-screenshot. */
+  _sendsScreenshot() {
+    return this._getMode() === 'proxy' && this.hasAttribute('send-screenshot');
+  }
+
+  /** Link mode (or proxy mode with send-screenshot): ask the page for a screenshot now, before the popup covers anything. */
   _captureScreenshot() {
     this._clearScreenshot();
-    if (this._getMode() !== 'link' || typeof this.getScreenshot !== 'function') return;
+    if ((this._getMode() !== 'link' && !this._sendsScreenshot()) || typeof this.getScreenshot !== 'function') return;
     let result;
     try { result = this.getScreenshot(); } catch { return; }
     const shot = toImageBlob(result).catch(() => null);
@@ -1297,6 +1325,16 @@ class GhFeedback extends HTMLElement {
 
     const id = this._submitId;
     const abort = this._abort = new AbortController();
+    // The screenshot taken as the form opened, unless removed; never holds the report up long.
+    if (this._sendsScreenshot() && this._shot && !this._shotRemoved) {
+      const shot = this._shot;
+      try {
+        const blob = await Promise.race([shot, new Promise(r => setTimeout(() => r(null), 1500))]);
+        const dataUrl = blob ? await toUploadDataUrl(blob) : null;
+        if (dataUrl) payload.screenshot = dataUrl;
+      } catch { /* sent without it */ }
+      if (id !== this._submitId) return; // closed or reset meanwhile
+    }
     try {
       let response;
       if (mode === 'proxy') {
