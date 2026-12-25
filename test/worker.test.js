@@ -1,6 +1,6 @@
 import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert';
-import worker from '../worker/worker.js';
+import worker, { Shots } from '../worker/worker.js';
 
 // --- helpers ---
 
@@ -438,5 +438,106 @@ describe('gh-feedback worker', () => {
     const box2 = captureGitHub();
     await worker.fetch(makeRequest('POST', '/feedback', { title: 'x', description: 'me@example.com fn@file.js' }), makeEnv());
     assert.ok(box2.sent.body.includes('me@example.com fn@file.js'), 'emails and stack frames intact');
+  });
+
+  // Screenshots (the optional SHOTS Durable Object binding)
+  function shotsBinding({ failPut = false } = {}) {
+    const objects = new Map();
+    return {
+      objects,
+      idFromName: (name) => name,
+      get(id) {
+        if (!objects.has(id)) {
+          const data = new Map();
+          objects.set(id, { data, obj: new Shots({ storage: { put: async (k, v) => { data.set(k, v); }, get: async (k) => data.get(k) } }) });
+        }
+        const o = objects.get(id);
+        return { fetch: async (url, init) => {
+          if (failPut && init?.method === 'PUT') throw new Error('storage down');
+          return o.obj.fetch(new Request(url, init));
+        } };
+      },
+    };
+  }
+  const JPEG = Buffer.from([0xFF, 0xD8, 0xFF, 0xE0, 0, 0x10, 0x4A, 0x46, 0x49, 0x46, 0, 1, 2, 3, 0xFF, 0xD9]);
+  // A report with a screenshot: a form, the JSON as "report", the picture as a file.
+  async function formRequest(report, bytes, type = 'image/jpeg', headers = {}) {
+    const form = new FormData();
+    form.append('report', JSON.stringify(report));
+    if (bytes) form.append('screenshot', new Blob([bytes], { type }), 'screenshot.jpg');
+    const probe = new Request('https://x', { method: 'POST', body: form });
+    const body = Buffer.from(await probe.arrayBuffer());
+    return new Request('https://proxy.example.com/feedback', { method: 'POST', body,
+      headers: { 'Content-Type': probe.headers.get('Content-Type'), 'Content-Length': String(body.length), Origin: 'https://mysite.com', ...headers } });
+  }
+
+  it('keeps a screenshot, shows it in the issue, and serves it as a picture only', async () => {
+    const box = captureGitHub();
+    const SHOTS = shotsBinding();
+    const res = await worker.fetch(await formRequest(validBody(), JPEG), makeEnv({ SHOTS }));
+    assert.strictEqual(res.status, 201);
+    const m = /!\[Screenshot\]\(https:\/\/proxy\.example\.com\/shot\/([0-9a-f-]{36})\.jpg\)/.exec(box.sent.body);
+    assert.ok(m, 'image in the issue');
+    assert.ok(box.sent.body.indexOf('![Screenshot]') < box.sent.body.indexOf('Filed'), 'before the footer');
+    const got = await worker.fetch(new Request(`https://proxy.example.com/shot/${m[1]}.jpg`), makeEnv({ SHOTS }));
+    assert.strictEqual(got.status, 200);
+    assert.strictEqual(got.headers.get('Content-Type'), 'image/jpeg');
+    assert.strictEqual(got.headers.get('X-Content-Type-Options'), 'nosniff');
+    assert.strictEqual(got.headers.get('Content-Security-Policy'), "default-src 'none'");
+    assert.deepStrictEqual(Buffer.from(await got.arrayBuffer()), JPEG);
+    const missing = await worker.fetch(new Request('https://proxy.example.com/shot/00000000-0000-4000-8000-000000000000.jpg'), makeEnv({ SHOTS }));
+    assert.strictEqual(missing.status, 404);
+    assert.strictEqual((await worker.fetch(new Request('https://proxy.example.com/shot/x.jpg'), makeEnv({ SHOTS }))).status, 405);
+  });
+
+  it('serves a picture by what its bytes are, never by what it claims', async () => {
+    const box = captureGitHub();
+    const SHOTS = shotsBinding();
+    const res = await worker.fetch(await formRequest(validBody(), JPEG, 'text/html'), makeEnv({ SHOTS }));
+    assert.strictEqual(res.status, 201);
+    const id = /shot\/([0-9a-f-]{36})\.jpg/.exec(box.sent.body)[1];
+    const got = await worker.fetch(new Request(`https://proxy.example.com/shot/${id}.jpg`), makeEnv({ SHOTS }));
+    assert.strictEqual(got.headers.get('Content-Type'), 'image/jpeg');
+  });
+
+  it('refuses a screenshot that isn\'t really a picture, or is too big', async () => {
+    captureGitHub();
+    const SHOTS = shotsBinding();
+    const send = async (bytes, type) => worker.fetch(await formRequest(validBody(), bytes, type), makeEnv({ SHOTS }));
+    assert.strictEqual((await send(Buffer.from('<h1>hi</h1>'), 'image/jpeg')).status, 400);
+    assert.strictEqual((await send(Buffer.from('<svg onload=alert(1)>'), 'image/svg+xml')).status, 400);
+    assert.strictEqual((await send(Buffer.concat([JPEG, Buffer.alloc(1_000_001)]))).status, 413);
+    assert.strictEqual(SHOTS.objects.size, 0, 'nothing kept');
+    // The report itself still has its own 32 KB limit.
+    const big = await worker.fetch(await formRequest(validBody({ pad: 'p'.repeat(40000) }), JPEG), makeEnv({ SHOTS }));
+    assert.strictEqual(big.status, 413);
+    // A body with no length that runs on is cut off at the limit, not read whole.
+    let pulled = 0;
+    const endless = new ReadableStream({ pull(c) { pulled++; c.enqueue(new Uint8Array(65536)); } });
+    const flood = new Request('https://proxy.example.com/feedback', { method: 'POST', body: endless, duplex: 'half',
+      headers: { 'Content-Type': 'application/json', Origin: 'https://mysite.com' } });
+    assert.strictEqual((await worker.fetch(flood, makeEnv({ SHOTS }))).status, 413);
+    assert.ok(pulled < 10, `stopped early (${pulled} chunks)`);
+    // A form with no length still works when it's within the limit.
+    const req = await formRequest(validBody(), JPEG);
+    const noLength = new Request(req.url, { method: 'POST', body: await req.arrayBuffer(), headers: { 'Content-Type': req.headers.get('Content-Type'), Origin: 'https://mysite.com' } });
+    assert.strictEqual((await worker.fetch(noLength, makeEnv({ SHOTS }))).status, 201);
+  });
+
+  it('without SHOTS a screenshot is left out and the report still goes', async () => {
+    const box = captureGitHub();
+    const big = Buffer.concat([JPEG, Buffer.alloc(500_000)]);
+    const res = await worker.fetch(await formRequest(validBody(), big), makeEnv());
+    assert.strictEqual(res.status, 201);
+    assert.ok(!box.sent.body.includes('Screenshot'));
+    const none = await worker.fetch(new Request('https://proxy.example.com/shot/00000000-0000-4000-8000-000000000000.jpg'), makeEnv());
+    assert.strictEqual(none.status, 404);
+  });
+
+  it('files the report without the picture when storage fails', async () => {
+    const box = captureGitHub();
+    const res = await worker.fetch(await formRequest(validBody(), JPEG), makeEnv({ SHOTS: shotsBinding({ failPut: true }) }));
+    assert.strictEqual(res.status, 201);
+    assert.ok(!box.sent.body.includes('![Screenshot]'));
   });
 });
