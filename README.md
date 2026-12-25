@@ -39,6 +39,10 @@ A hosted copy is also available as a convenience:
 | `repo` | `string` | — | GitHub repository — either `owner/repo` or a full URL like `https://github.com/owner/repo` (both are normalized). Required. |
 | `endpoint` | `string` | — | URL of the proxy endpoint (recommended). Component POSTs JSON here. |
 | `send-screenshot` | boolean | — | Proxy mode: send the page's screenshot (see [Screenshots](#screenshots)) with the report, as a form, for a backend that keeps it, such as the bundled worker with its `SHOTS` storage. |
+| `voice` | boolean | — | A **Speak** button by the description: the reporter talks, and what they say is typed in (see [Speaking the report](#speaking-the-report)). Only where the browser can turn speech into text. |
+| `voice-server` | boolean, or `always` | — | Proxy mode: where the browser can't turn speech into text (Firefox, Electron, Brave), record what's said and send it to the backend's `/transcribe` (the bundled worker does it with Workers AI). `always`: use the backend even where the browser could. |
+| `voice-lang` | `string` | the page's `lang` | The language to listen for, such as `en-GB`. |
+| `gamepad` | boolean | — | The form works with only a controller while it's open (see [With a controller](#with-a-controller)). |
 | `mode` | `string` | auto | `link`, `proxy` or `direct`. If unset: `endpoint` → proxy, `token` → direct, neither → link. |
 | `template` | `string` | — | Link mode: issue template or form to open, e.g. `bug.yml` (a file in the repo's `.github/ISSUE_TEMPLATE/`). |
 | `template-field` | `string` | `description` for forms, else `body` | Link mode: the URL parameter that carries the report. For a YAML issue form, the `id` of its textarea (GitHub ignores `body=` for forms). |
@@ -315,6 +319,32 @@ fb.getScreenshot = () => new Promise(resolve => canvas.toBlob(resolve, 'image/pn
 - The bundled worker keeps the picture in a Durable Object (the `SHOTS` binding in `wrangler.toml`), serves it at `/shot/<id>.jpg`, and shows it in the issue. Anyone with that unguessable address can see it, as with any picture in a public issue. It's read as bytes (no decoding), checked to really be a JPEG, PNG or WebP, at most 1 MB, and served only as that. Without `SHOTS`, the worker leaves the picture out and files the report.
 - **Pictures stay until you delete the worker** (deleting the issue doesn't delete its picture). Each takes up to 1 MB: Cloudflare's free plan holds 5 GB of them, after which reports go without pictures. Keep the `REPORTS` limit on with `SHOTS`, so nobody can fill it quickly.
 - Direct mode doesn't call it.
+
+## Speaking the report
+
+With the `voice` attribute, the form has a **Speak** button above the description. The reporter presses it and talks; the words appear in the description as they're heard (added after anything already there), and an empty title follows the first sentence until they type one. Press **Stop** (or send, or close the form) to stop listening.
+
+- It uses the browser's own speech-to-text (the Web Speech API): Chrome, Edge and Safari have it; Firefox doesn't, and there the button isn't shown unless `voice-server` is set (below). Electron apps have the API but can't use it (Chrome's service needs Google's keys): use `voice-server="always"` there, or leave `voice` off.
+- Chrome sends the audio to Google to turn it into text, and Safari to Apple (or does it on the device); the form says so beside the button.
+- The browser asks for the microphone the first time, per site. If it's refused, the form says how to allow it.
+- **Where the browser can't** (Firefox, Electron, and browsers like Brave whose speech service never answers), add `voice-server` in proxy mode: Speak records instead (at most a minute), and Stop sends the recording to `transcribe` beside the endpoint (`https://…/transcribe?lang=en`, the audio as the body, with its type). The form says what's said is sent to the site. A browser whose own service fails switches to this for the rest of the visit. `voice-server="always"` uses it everywhere, for one experience (Electron apps want this).
+- The bundled worker answers `/transcribe` when it has an `ai` binding (Workers AI, in `wrangler.toml`): Whisper writes it down, with a `VOICE` limit of 10 recordings a minute per address, 1 MB a recording, and (with `SHOTS`) 300 recordings a day in all (`VOICE_PER_DAY` changes it). Cloudflare's free daily allowance covers about 200 minutes of speech (10,000 neurons): past it, a free account's speaking stops until the next day and the form says to type instead; a paid account is billed (about a twentieth of a cent a minute of speech: pennies a day), and the daily total keeps even deliberate abuse to a few dollars a day at worst. Anyone can send recordings with a program, so keep both limits. Any backend can answer it: take the audio (`audio/webm`, `audio/ogg`, `audio/mp4` or `audio/wav`) and return `{ "text": "…" }`.
+- From your own code (a controller's button, say): `startVoice()` and `stopVoice()` (each returns nothing useful to wait for; `startVoice()` returns `false` if it can't start), `isListening`, `canSpeak`, and the `gh-feedback:voice` event, `{ listening }`, each time it starts or stops.
+
+## With a controller
+
+With the `gamepad` attribute, while the form is open it reads the controller itself (the browser's Gamepad API, standard mapping), so a player with only a controller can file a report:
+
+| Button | Does |
+|---|---|
+| D-pad or left stick | Move between the form's parts (a ring shows where) |
+| A (✕ on PlayStation) | Press the part it's on; on a text box, start or stop speaking |
+| Hold Y (△) | Talk, with `voice`: let go to stop |
+| X (□) | Stop speaking, if it's on; else clear the description |
+| Start / Menu (Options) | Send; on the "filed" screen, close (as it's let go) |
+| B (○) | Close, as it's let go (so the page, which saw it held, never takes it as a press) |
+
+A line under Send names the buttons once a controller is seen, in its own names (PlayStation symbols, or Nintendo's letters, which sit in other places). Only controllers with the standard layout count (`mapping === 'standard'`): Chrome, Edge and Safari give most controllers that; Firefox doesn't for some, and there the form leaves the controller alone. A button already held when the form opens (the one that opened it) does nothing until it's let go. The page should ignore the controller while the form is open (`isOpen`), as it does the keyboard. Typing still needs a keyboard (on a Steam Deck, Steam's own); speaking (`voice`) needs none. Safari may not count a controller press as permission to listen: if it refuses, a tap or click on Speak once allows it.
 
 ## TypeScript
 
