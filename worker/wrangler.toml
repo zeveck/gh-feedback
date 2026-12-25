@@ -15,8 +15,9 @@ name = "REPORTS"
 namespace_id = "1002"
 simple = { limit = 5, period = 60 }
 
-# Screenshots: a page with send-screenshot sends one, kept here and shown in the
-# issue (served from /shot/<id>). Remove both blocks to leave them out.
+# Screenshots: a page with send-screenshot sends one, kept here (until the worker
+# is deleted) and shown in the issue (served from /shot/<id>). Keep the REPORTS
+# limit with it. Remove both blocks to leave pictures out.
 [[durable_objects.bindings]]
 name = "SHOTS"
 class_name = "Shots"

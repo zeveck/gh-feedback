@@ -17,12 +17,22 @@ async function addForm(page, attrs) {
   }, attrs);
 }
 
-async function fileReport(page) {
-  let sent = null;
+// What the form sent: the report, and the picture if it came as a form.
+async function readSent(request) {
+  const type = request.headers()['content-type'] || '';
+  if (!type.startsWith('multipart/form-data')) return { report: JSON.parse(request.postData()), shot: null };
+  const form = await new Response(request.postDataBuffer(), { headers: { 'content-type': type } }).formData();
+  const shot = form.get('screenshot');
+  return { report: JSON.parse(form.get('report')), shot: { type: shot.type, bytes: Buffer.from(await shot.arrayBuffer()) } };
+}
+
+async function fileReport(page, statuses = [201]) {
+  const sent = [];
   await page.route('**/feedback', async route => {
-    sent = JSON.parse(route.request().postData());
-    await route.fulfill({ status: 201, contentType: 'application/json',
-      body: JSON.stringify({ issueNumber: 9, issueUrl: 'https://github.com/test/repo/issues/9' }) });
+    sent.push(await readSent(route.request()));
+    const status = statuses[Math.min(sent.length - 1, statuses.length - 1)];
+    await route.fulfill({ status, contentType: 'application/json',
+      body: JSON.stringify(status === 201 ? { issueNumber: 9, issueUrl: 'https://github.com/test/repo/issues/9' } : { error: 'Report too large' }) });
   });
   await page.evaluate(() => document.getElementById('shot').open());
   await page.waitForFunction(() => document.getElementById('shot').shadowRoot.querySelector('.popup.open'));
@@ -30,7 +40,7 @@ async function fileReport(page) {
     const sr = document.getElementById('shot').shadowRoot;
     const t = sr.querySelector('#ghf-title'); t.value = 'Stuck'; t.dispatchEvent(new Event('input', { bubbles: true }));
   });
-  return { sent: () => sent };
+  return { sent: () => sent[sent.length - 1], all: () => sent };
 }
 
 const submitted = (page) => page.waitForFunction(() =>
@@ -45,11 +55,13 @@ test.describe('proxy mode screenshots', () => {
     await page.waitForFunction(() => !document.getElementById('shot').shadowRoot.querySelector('.shot').hidden);
     await page.evaluate(() => document.getElementById('shot').shadowRoot.querySelector('.submit-btn').click());
     await submitted(page);
-    const shot = r.sent().screenshot;
-    expect(shot).toMatch(/^data:image\/jpeg;base64,/);
-    expect((shot.length - 23) * 3 / 4).toBeLessThanOrEqual(1_400_000);
-    const size = await page.evaluate(async (u) => { const b = await createImageBitmap(await (await fetch(u)).blob()); return [b.width, b.height]; }, shot);
-    expect(size).toEqual([1600, 800]);
+    const { report, shot } = r.sent();
+    expect(report.title).toBe('Stuck');
+    expect(shot.type).toBe('image/jpeg');
+    expect([...shot.bytes.subarray(0, 3)]).toEqual([0xFF, 0xD8, 0xFF]);
+    expect(shot.bytes.length).toBeLessThanOrEqual(800_000);
+    const size = await page.evaluate(async (b64) => { const b = await createImageBitmap(await (await fetch('data:image/jpeg;base64,' + b64)).blob()); return [b.width, b.height]; }, shot.bytes.toString('base64'));
+    expect(size).toEqual([1280, 640]);
     expect(await page.evaluate(() => window._shotCalls)).toBe(1);
   });
 
@@ -60,7 +72,7 @@ test.describe('proxy mode screenshots', () => {
     await page.evaluate(() => document.getElementById('shot').shadowRoot.querySelector('.shot-remove').click());
     await page.evaluate(() => document.getElementById('shot').shadowRoot.querySelector('.submit-btn').click());
     await submitted(page);
-    expect(r.sent().screenshot).toBeUndefined();
+    expect(r.sent().shot).toBeNull();
   });
 
   test('without send-screenshot, proxy mode never asks for one', async ({ page }) => {
@@ -68,8 +80,20 @@ test.describe('proxy mode screenshots', () => {
     const r = await fileReport(page);
     await page.evaluate(() => document.getElementById('shot').shadowRoot.querySelector('.submit-btn').click());
     await submitted(page);
-    expect(r.sent().screenshot).toBeUndefined();
+    expect(r.sent().shot).toBeNull();
     expect(await page.evaluate(() => window._shotCalls)).toBe(0);
+  });
+
+  test('a backend that refuses the picture as too big still gets the report', async ({ page }) => {
+    await addForm(page, 'send-screenshot');
+    const r = await fileReport(page, [413, 201]);
+    await page.waitForFunction(() => !document.getElementById('shot').shadowRoot.querySelector('.shot').hidden);
+    await page.evaluate(() => document.getElementById('shot').shadowRoot.querySelector('.submit-btn').click());
+    await submitted(page);
+    expect(r.all().length).toBe(2);
+    expect(r.all()[0].shot).not.toBeNull();
+    expect(r.all()[1].shot).toBeNull();
+    expect(r.all()[1].report.title).toBe('Stuck');
   });
 
   test('a picture that never comes doesn\'t hold the report up', async ({ page }) => {
@@ -80,6 +104,6 @@ test.describe('proxy mode screenshots', () => {
     await page.evaluate(() => document.getElementById('shot').shadowRoot.querySelector('.submit-btn').click());
     await submitted(page);
     expect(Date.now() - t0).toBeLessThan(4000);
-    expect(r.sent().screenshot).toBeUndefined();
+    expect(r.sent().shot).toBeNull();
   });
 });

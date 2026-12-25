@@ -7,6 +7,7 @@
 // Optional: a REPORTS rate-limit binding (see wrangler.toml) caps reports per address.
 // Optional: a SHOTS Durable Object binding (see wrangler.toml) keeps the screenshot a
 // page sends (with send-screenshot) and shows it in the issue, served from /shot/<id>.
+// Without it, a screenshot sent is left out and the report still goes.
 
 const TYPE_LABELS = { bug: 'bug', feature: 'enhancement', question: 'question', ui: 'ui', docs: 'documentation', performance: 'performance' };
 const TYPE_DISPLAY = { bug: 'Bug', feature: 'Feature Request', question: 'Question', ui: 'UI', docs: 'Documentation', performance: 'Performance' };
@@ -16,23 +17,23 @@ const MAX_CONTEXT_BYTES = 8000;   // JSON size of the context object, once clipp
 const MAX_CONTEXT_VALUE = 1500;   // characters in one context value
 const MAX_CONTEXT_ROWS = 40;
 const MAX_BODY_BYTES = 32768;     // the whole request, apart from a screenshot
-const MAX_SHOT_BYTES = 1_500_000; // one screenshot, decoded (a Durable Object value holds 2 MB)
-const SHOT_TYPES = { jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp' };
+const MAX_SHOT_BYTES = 1_000_000; // one screenshot
 
-/** A screenshot sent as a data: URL -> { bytes, ext, type }, or a reason it isn't one. */
-function readShot(s) {
-  const m = typeof s === 'string' && /^data:image\/(jpeg|png|webp);base64,([A-Za-z0-9+/]+={0,2})$/.exec(s);
-  if (!m) return { error: 'Screenshot must be a JPEG, PNG or WebP data: URL' };
-  let bin;
-  try { bin = atob(m[2]); } catch { return { error: 'Screenshot is not valid base64' }; }
-  if (bin.length > MAX_SHOT_BYTES) return { error: 'Screenshot too large' };
-  const bytes = Uint8Array.from(bin, c => c.charCodeAt(0));
-  // The bytes must really be that kind of picture, so nothing else is ever served as one.
+/**
+ * A screenshot sent as a file (multipart) -> { bytes, ext, type }, or a reason
+ * it isn't one. Its kind comes from its first bytes, never from what it claims,
+ * so nothing but a picture is ever served as one.
+ */
+async function readShot(file) {
+  if (file.size > MAX_SHOT_BYTES) return { error: 'Screenshot too large', status: 413 };
+  const bytes = new Uint8Array(await file.arrayBuffer());
   const starts = (...b) => b.every((v, i) => bytes[i] === v);
-  const ok = { jpeg: () => starts(0xFF, 0xD8, 0xFF), png: () => starts(0x89, 0x50, 0x4E, 0x47),
-    webp: () => starts(0x52, 0x49, 0x46, 0x46) && bin.slice(8, 12) === 'WEBP' }[m[1]]();
-  if (!ok) return { error: 'Screenshot is not a ' + m[1].toUpperCase() };
-  return { bytes, ext: m[1] === 'jpeg' ? 'jpg' : m[1], type: SHOT_TYPES[m[1]] };
+  const webpTag = String.fromCharCode(...bytes.subarray(8, 12)) === 'WEBP';
+  const kind = starts(0xFF, 0xD8, 0xFF) ? ['jpg', 'image/jpeg']
+    : starts(0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A) ? ['png', 'image/png']
+    : starts(0x52, 0x49, 0x46, 0x46) && webpTag ? ['webp', 'image/webp'] : null;
+  if (!kind) return { error: 'Screenshot must be a JPEG, PNG or WebP picture', status: 400 };
+  return { bytes, ext: kind[0], type: kind[1] };
 }
 
 /** One screenshot, kept in its own Durable Object (SQLite storage). */
@@ -135,18 +136,27 @@ export default {
     const repo = env.GITHUB_REPO.replace(/^https?:\/\/(www\.)?github\.com\//, '').replace(/\/$/, '');
 
     const tooBig = () => json({ error: 'Report too large' }, 413, cors);
-    // With somewhere to keep a screenshot, the request may carry one (base64, a third bigger).
-    const cap = MAX_BODY_BYTES + (env.SHOTS ? Math.ceil(MAX_SHOT_BYTES * 4 / 3) + 64 : 0);
-    if (Number(request.headers.get('Content-Length')) > cap) return tooBig();
-    let text;
-    try { text = await request.text(); } catch { return json({ error: 'Invalid JSON' }, 400, cors); }
-    if (new TextEncoder().encode(text).length > cap) return tooBig();
+    // A report is JSON; with a screenshot, it's a form: the JSON as "report"
+    // and the picture as the file "screenshot" (read as bytes: no decoding).
+    const multipart = /^multipart\/form-data\b/i.test(request.headers.get('Content-Type') || '');
+    const length = Number(request.headers.get('Content-Length'));
+    if (length > MAX_BODY_BYTES + (multipart ? MAX_SHOT_BYTES + 4096 : 0)) return tooBig();
+    if (multipart && !(length > 0)) return json({ error: 'Length required' }, 411, cors);
+    let text, file = null;
+    if (multipart) {
+      let form;
+      try { form = await request.formData(); } catch { return json({ error: 'Invalid form' }, 400, cors); }
+      text = form.get('report');
+      if (typeof text !== 'string') return json({ error: 'Invalid form' }, 400, cors);
+      const f = form.get('screenshot');
+      if (f && typeof f === 'object') file = f;
+    } else {
+      try { text = await request.text(); } catch { return json({ error: 'Invalid JSON' }, 400, cors); }
+    }
+    if (new TextEncoder().encode(text).length > MAX_BODY_BYTES) return tooBig();
     let body;
     try { body = JSON.parse(text); } catch { return json({ error: 'Invalid JSON' }, 400, cors); }
     if (!body || typeof body !== 'object' || Array.isArray(body)) return json({ error: 'Body must be a JSON object' }, 400, cors);
-    const sentShot = body.screenshot;
-    delete body.screenshot;
-    if (sentShot != null && new TextEncoder().encode(JSON.stringify(body)).length > MAX_BODY_BYTES) return tooBig();
 
     if (!body.title || typeof body.title !== 'string' || !body.title.trim().length) return json({ error: 'Title is required' }, 400, cors);
     if (body.title.length > 120) return json({ error: 'Title must be 120 characters or fewer' }, 400, cors);
@@ -163,9 +173,9 @@ export default {
 
     // Kept only when there's somewhere to keep it; without SHOTS it's left out.
     let shot = null;
-    if (sentShot != null && env.SHOTS) {
-      shot = readShot(sentShot);
-      if (shot.error) return json({ error: shot.error }, shot.error === 'Screenshot too large' ? 413 : 400, cors);
+    if (file && env.SHOTS) {
+      shot = await readShot(file);
+      if (shot.error) return json({ error: shot.error }, shot.status, cors);
     }
 
     const desc = body.description ? noMentions(body.description) : 'No description provided.';

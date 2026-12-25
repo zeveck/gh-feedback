@@ -38,7 +38,7 @@ A hosted copy is also available as a convenience:
 |-----------|------|---------|-------------|
 | `repo` | `string` | — | GitHub repository — either `owner/repo` or a full URL like `https://github.com/owner/repo` (both are normalized). Required. |
 | `endpoint` | `string` | — | URL of the proxy endpoint (recommended). Component POSTs JSON here. |
-| `send-screenshot` | boolean | — | Proxy mode: send the page's screenshot (see [Screenshots](#screenshots)) with the report, for a backend that keeps it, such as the bundled worker with its `SHOTS` storage. |
+| `send-screenshot` | boolean | — | Proxy mode: send the page's screenshot (see [Screenshots](#screenshots)) with the report, as a form, for a backend that keeps it, such as the bundled worker with its `SHOTS` storage. |
 | `mode` | `string` | auto | `link`, `proxy` or `direct`. If unset: `endpoint` → proxy, `token` → direct, neither → link. |
 | `template` | `string` | — | Link mode: issue template or form to open, e.g. `bug.yml` (a file in the repo's `.github/ISSUE_TEMPLATE/`). |
 | `template-field` | `string` | `description` for forms, else `body` | Link mode: the URL parameter that carries the report. For a YAML issue form, the `id` of its textarea (GitHub ignores `body=` for forms). |
@@ -181,7 +181,8 @@ If you don't want to set up a proxy, you can pass a GitHub token directly:
 The component POSTs JSON to any URL. The `worker/` template is for Cloudflare Workers, but any backend works. The contract:
 
 ```
-POST { title, type, severity?, description, labels?, repo?, context?, screenshot? }
+POST { title, type, severity?, description, labels?, repo?, context? }
+(with send-screenshot: a form, that JSON as `report` and the picture as the file `screenshot`)
 → 201 { issueNumber, issueUrl }
 → 4xx/5xx { error: "message" }
 ```
@@ -310,7 +311,9 @@ fb.getScreenshot = () => new Promise(resolve => canvas.toBlob(resolve, 'image/pn
 - The popup shows a thumbnail with a **Remove** button.
 - On Submit, the image is copied to the clipboard as PNG (other formats are converted), for the reporter to paste into the issue. GitHub hosts pasted images itself, so no storage is needed.
 - A WebGL canvas only keeps its pixels until the next frame, so capture it right after drawing, or create the context with `preserveDrawingBuffer: true`.
-- **Proxy mode, with `send-screenshot`:** it's called the same way, and the popup shows the same thumbnail. On Submit, the image goes with the report as `screenshot`, a JPEG `data:` URL at most 1,600 pixels on its longer side and 1.4 MB (made smaller until it fits; waited for at most 1.5 s). The bundled worker keeps it in a Durable Object (the `SHOTS` binding in `wrangler.toml`), serves it at `/shot/<id>.jpg` (anyone with that unguessable address can see it, as with any picture in a public issue), and shows it in the issue. Without `SHOTS`, the worker leaves it out. Pictures are kept until you delete the worker.
+- **Proxy mode, with `send-screenshot`:** it's called the same way, and the popup shows the same thumbnail. On Submit, the report goes as a form (`multipart/form-data`): the usual JSON as the field `report`, and the picture as the file `screenshot`, a JPEG at most 1,280 pixels on its longer side and 800 KB (made smaller until it fits; waited for at most 1.5 s). If the backend answers 413 or 415, the report is sent again as plain JSON, without the picture, so it's never lost.
+- The bundled worker keeps the picture in a Durable Object (the `SHOTS` binding in `wrangler.toml`), serves it at `/shot/<id>.jpg`, and shows it in the issue. Anyone with that unguessable address can see it, as with any picture in a public issue. It's read as bytes (no decoding), checked to really be a JPEG, PNG or WebP, at most 1 MB, and served only as that. Without `SHOTS`, the worker leaves the picture out and files the report.
+- **Pictures stay until you delete the worker** (deleting the issue doesn't delete its picture). Each takes up to 1 MB: Cloudflare's free plan holds 5 GB of them, after which reports go without pictures. Keep the `REPORTS` limit on with `SHOTS`, so nobody can fill it quickly.
 - Direct mode doesn't call it.
 
 ## TypeScript

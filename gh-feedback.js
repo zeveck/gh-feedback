@@ -496,13 +496,14 @@ async function toPng(blob) {
 }
 
 /**
- * Proxy mode with send-screenshot: the picture as a JPEG data: URL, at most
- * 1600 px on its longer side, made smaller until it fits the worker's limit.
+ * Proxy mode with send-screenshot: the picture as a JPEG Blob, at most 1280 px
+ * on its longer side, made smaller until it's under maxBytes (the bundled
+ * worker takes 1 MB; small keeps its work light).
  */
-async function toUploadDataUrl(blob, maxBytes = 1_400_000) {
+async function toUploadBlob(blob, maxBytes = 800_000) {
   const bmp = await createImageBitmap(blob);
   try {
-    for (const [side, quality] of [[1600, 0.85], [1280, 0.75], [960, 0.65], [640, 0.6]]) {
+    for (const [side, quality] of [[1280, 0.8], [1024, 0.72], [800, 0.65], [640, 0.6]]) {
       const scale = Math.min(1, side / Math.max(bmp.width, bmp.height));
       const canvas = document.createElement('canvas');
       canvas.width = Math.max(1, Math.round(bmp.width * scale));
@@ -511,8 +512,8 @@ async function toUploadDataUrl(blob, maxBytes = 1_400_000) {
       g.fillStyle = '#fff';             // JPEG has no transparency
       g.fillRect(0, 0, canvas.width, canvas.height);
       g.drawImage(bmp, 0, 0, canvas.width, canvas.height);
-      const url = canvas.toDataURL('image/jpeg', quality);
-      if (url.startsWith('data:image/jpeg;base64,') && (url.length - 23) * 3 / 4 <= maxBytes) return url;
+      const jpeg = await new Promise(r => canvas.toBlob(r, 'image/jpeg', quality));
+      if (jpeg && jpeg.type === 'image/jpeg' && jpeg.size <= maxBytes) return jpeg;
     }
     return null;
   } finally { bmp.close?.(); }
@@ -1326,25 +1327,30 @@ class GhFeedback extends HTMLElement {
     const id = this._submitId;
     const abort = this._abort = new AbortController();
     // The screenshot taken as the form opened, unless removed; never holds the report up long.
+    let upload = null;
     if (this._sendsScreenshot() && this._shot && !this._shotRemoved) {
       const shot = this._shot;
       try {
         const blob = await Promise.race([shot, new Promise(r => setTimeout(() => r(null), 1500))]);
-        const dataUrl = blob ? await toUploadDataUrl(blob) : null;
-        if (dataUrl) payload.screenshot = dataUrl;
+        upload = blob ? await toUploadBlob(blob) : null;
       } catch { /* sent without it */ }
       if (id !== this._submitId) return; // closed or reset meanwhile
     }
     try {
       let response;
       if (mode === 'proxy') {
-        // Proxy mode
-        response = await fetch(endpoint, {
-          method: 'POST',
-          signal: abort.signal,
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ ...payload, repo })
-        });
+        // Proxy mode: JSON, or with a screenshot a form (the JSON as "report", the picture as a file).
+        const report = JSON.stringify({ ...payload, repo });
+        const send = (withShot) => {
+          if (!withShot) return fetch(endpoint, { method: 'POST', signal: abort.signal, headers: { 'Content-Type': 'application/json' }, body: report });
+          const form = new FormData();
+          form.append('report', report);
+          form.append('screenshot', upload, 'screenshot.jpg');
+          return fetch(endpoint, { method: 'POST', signal: abort.signal, body: form });
+        };
+        response = await send(!!upload);
+        // A backend that won't take the picture still gets the report.
+        if (upload && (response.status === 413 || response.status === 415)) response = await send(false);
       } else {
         // Direct mode
         let labels = [...payload.labels];
