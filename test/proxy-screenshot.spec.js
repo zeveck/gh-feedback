@@ -84,9 +84,9 @@ test.describe('proxy mode screenshots', () => {
     expect(await page.evaluate(() => window._shotCalls)).toBe(0);
   });
 
-  test('a backend that refuses the picture as too big still gets the report', async ({ page }) => {
+  for (const status of [413, 400]) test(`a backend that refuses the picture (${status}) still gets the report`, async ({ page }) => {
     await addForm(page, 'send-screenshot');
-    const r = await fileReport(page, [413, 201]);
+    const r = await fileReport(page, [status, 201]);
     await page.waitForFunction(() => !document.getElementById('shot').shadowRoot.querySelector('.shot').hidden);
     await page.evaluate(() => document.getElementById('shot').shadowRoot.querySelector('.submit-btn').click());
     await submitted(page);
@@ -94,6 +94,15 @@ test.describe('proxy mode screenshots', () => {
     expect(r.all()[0].shot).not.toBeNull();
     expect(r.all()[1].shot).toBeNull();
     expect(r.all()[1].report.title).toBe('Stuck');
+  });
+
+  test('too many reports (429) is said, not retried without the picture', async ({ page }) => {
+    await addForm(page, 'send-screenshot');
+    const r = await fileReport(page, [429]);
+    await page.waitForFunction(() => !document.getElementById('shot').shadowRoot.querySelector('.shot').hidden);
+    await page.evaluate(() => document.getElementById('shot').shadowRoot.querySelector('.submit-btn').click());
+    await page.waitForFunction(() => document.getElementById('shot').shadowRoot.querySelector('.error-msg.visible'));
+    expect(r.all().length).toBe(1);
   });
 
   test('a picture that never comes doesn\'t hold the report up', async ({ page }) => {

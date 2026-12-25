@@ -36,6 +36,26 @@ async function readShot(file) {
   return { bytes, ext: kind[0], type: kind[1] };
 }
 
+/** The request's body, stopping as soon as it passes cap bytes (then null). */
+async function readCapped(request, cap) {
+  if (!request.body) return new Uint8Array(0);
+  const reader = request.body.getReader();
+  const parts = [];
+  let size = 0;
+  for (;;) {
+    let chunk;
+    try { chunk = await reader.read(); } catch { return new Uint8Array(0); }
+    if (chunk.done) break;
+    size += chunk.value.byteLength;
+    if (size > cap) { reader.cancel().catch(() => {}); return null; }
+    parts.push(chunk.value);
+  }
+  const out = new Uint8Array(size);
+  let at = 0;
+  for (const p of parts) { out.set(p, at); at += p.byteLength; }
+  return out;
+}
+
 /** One screenshot, kept in its own Durable Object (SQLite storage). */
 export class Shots {
   constructor(state) { this.storage = state.storage; }
@@ -138,20 +158,23 @@ export default {
     const tooBig = () => json({ error: 'Report too large' }, 413, cors);
     // A report is JSON; with a screenshot, it's a form: the JSON as "report"
     // and the picture as the file "screenshot" (read as bytes: no decoding).
-    const multipart = /^multipart\/form-data\b/i.test(request.headers.get('Content-Type') || '');
-    const length = Number(request.headers.get('Content-Length'));
-    if (length > MAX_BODY_BYTES + (multipart ? MAX_SHOT_BYTES + 4096 : 0)) return tooBig();
-    if (multipart && !(length > 0)) return json({ error: 'Length required' }, 411, cors);
+    const contentType = request.headers.get('Content-Type') || '';
+    const multipart = /^multipart\/form-data\b/i.test(contentType);
+    const cap = MAX_BODY_BYTES + (multipart ? MAX_SHOT_BYTES + 4096 : 0);
+    if (Number(request.headers.get('Content-Length')) > cap) return tooBig();
+    // Read at most cap bytes, whatever the request claims (or doesn't).
+    const raw = await readCapped(request, cap);
+    if (raw === null) return tooBig();
     let text, file = null;
     if (multipart) {
       let form;
-      try { form = await request.formData(); } catch { return json({ error: 'Invalid form' }, 400, cors); }
+      try { form = await new Response(raw, { headers: { 'Content-Type': contentType } }).formData(); } catch { return json({ error: 'Invalid form' }, 400, cors); }
       text = form.get('report');
       if (typeof text !== 'string') return json({ error: 'Invalid form' }, 400, cors);
       const f = form.get('screenshot');
       if (f && typeof f === 'object') file = f;
     } else {
-      try { text = await request.text(); } catch { return json({ error: 'Invalid JSON' }, 400, cors); }
+      text = new TextDecoder().decode(raw);
     }
     if (new TextEncoder().encode(text).length > MAX_BODY_BYTES) return tooBig();
     let body;

@@ -511,10 +511,17 @@ describe('gh-feedback worker', () => {
     // The report itself still has its own 32 KB limit.
     const big = await worker.fetch(await formRequest(validBody({ pad: 'p'.repeat(40000) }), JPEG), makeEnv({ SHOTS }));
     assert.strictEqual(big.status, 413);
-    // A form must say how long it is.
+    // A body with no length that runs on is cut off at the limit, not read whole.
+    let pulled = 0;
+    const endless = new ReadableStream({ pull(c) { pulled++; c.enqueue(new Uint8Array(65536)); } });
+    const flood = new Request('https://proxy.example.com/feedback', { method: 'POST', body: endless, duplex: 'half',
+      headers: { 'Content-Type': 'application/json', Origin: 'https://mysite.com' } });
+    assert.strictEqual((await worker.fetch(flood, makeEnv({ SHOTS }))).status, 413);
+    assert.ok(pulled < 10, `stopped early (${pulled} chunks)`);
+    // A form with no length still works when it's within the limit.
     const req = await formRequest(validBody(), JPEG);
     const noLength = new Request(req.url, { method: 'POST', body: await req.arrayBuffer(), headers: { 'Content-Type': req.headers.get('Content-Type'), Origin: 'https://mysite.com' } });
-    assert.strictEqual((await worker.fetch(noLength, makeEnv({ SHOTS }))).status, 411);
+    assert.strictEqual((await worker.fetch(noLength, makeEnv({ SHOTS }))).status, 201);
   });
 
   it('without SHOTS a screenshot is left out and the report still goes', async () => {

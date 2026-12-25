@@ -1349,8 +1349,9 @@ class GhFeedback extends HTMLElement {
           return fetch(endpoint, { method: 'POST', signal: abort.signal, body: form });
         };
         response = await send(!!upload);
-        // A backend that won't take the picture still gets the report.
-        if (upload && (response.status === 413 || response.status === 415)) response = await send(false);
+        // A backend that won't take the picture (an older worker, one without room for
+        // it) refuses before filing anything: the report goes again without it.
+        if (upload && response.status >= 400 && response.status < 500 && response.status !== 429) response = await send(false);
       } else {
         // Direct mode
         let labels = [...payload.labels];
