@@ -13,6 +13,19 @@ async function addForm(page, attrs) {
     const g = c.getContext('2d');
     for (let i = 0; i < 3000; i += 50) { g.fillStyle = `hsl(${i % 360} 80% 50%)`; g.fillRect(i, 0, 50, 1500); }
     window._shotCalls = 0;
+    // What the form hands to fetch, read in the page (WebKit's test tooling can't
+    // show a file inside an intercepted request).
+    window.__forms = [];
+    const realFetch = window.fetch;
+    window.fetch = async (url, init) => {
+      if (init?.body instanceof FormData) {
+        const f = init.body.get('screenshot');
+        const head = [...new Uint8Array(await f.slice(0, 3).arrayBuffer())];
+        const bmp = await createImageBitmap(f);
+        window.__forms.push({ type: f.type, size: f.size, head, w: bmp.width, h: bmp.height });
+      }
+      return realFetch(url, init);
+    };
     el.getScreenshot = () => { window._shotCalls++; return new Promise(r => c.toBlob(r, 'image/png')); };
   }, attrs);
 }
@@ -57,11 +70,13 @@ test.describe('proxy mode screenshots', () => {
     await submitted(page);
     const { report, shot } = r.sent();
     expect(report.title).toBe('Stuck');
-    expect(shot.type).toBe('image/jpeg');
-    expect([...shot.bytes.subarray(0, 3)]).toEqual([0xFF, 0xD8, 0xFF]);
-    expect(shot.bytes.length).toBeLessThanOrEqual(800_000);
-    const size = await page.evaluate(async (b64) => { const b = await createImageBitmap(await (await fetch('data:image/jpeg;base64,' + b64)).blob()); return [b.width, b.height]; }, shot.bytes.toString('base64'));
-    expect(size).toEqual([1280, 640]);
+    expect(shot).not.toBeNull();
+    const [f] = await page.evaluate(() => window.__forms);
+    expect(f.type).toBe('image/jpeg');
+    expect(f.head).toEqual([0xFF, 0xD8, 0xFF]);
+    expect(f.size).toBeGreaterThan(1000);
+    expect(f.size).toBeLessThanOrEqual(800_000);
+    expect([f.w, f.h]).toEqual([1280, 640]);
     expect(await page.evaluate(() => window._shotCalls)).toBe(1);
   });
 
