@@ -52,6 +52,8 @@ export interface GhFeedbackEventMap {
   'gh-feedback:open': CustomEvent<null>;
   /** The popup closed. */
   'gh-feedback:close': CustomEvent<null>;
+  /** Speaking (the voice attribute) started or stopped. */
+  'gh-feedback:voice': CustomEvent<{ listening: boolean }>;
 }
 
 export declare class GhFeedback extends HTMLElement {
@@ -67,7 +69,7 @@ export declare class GhFeedback extends HTMLElement {
   getContext: (() => Record<string, string | number | boolean>) | null;
 
   /**
-   * Link mode: optional callback returning a screenshot (Blob or data:image URL,
+   * Link mode (and proxy mode with send-screenshot): optional callback returning a screenshot (Blob or data:image URL,
    * or a Promise of one). Called when the popup opens, before it is drawn.
    * Errors and null are ignored.
    */
@@ -92,6 +94,18 @@ export declare class GhFeedback extends HTMLElement {
 
   /** Toggle the feedback popup open/closed. */
   toggle(): void;
+
+  /** Whether the form offers speaking: the voice attribute, in a browser that can. */
+  readonly canSpeak: boolean;
+
+  /** True while it's listening. */
+  readonly isListening: boolean;
+
+  /** Start listening (the popup must be open); false if it can't. */
+  startVoice(): boolean;
+
+  /** Stop listening, keeping what was heard. */
+  stopVoice(): void;
 
   addEventListener<K extends keyof GhFeedbackEventMap>(
     type: K,

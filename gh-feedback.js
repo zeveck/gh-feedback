@@ -341,6 +341,20 @@ const STYLES = `
   }
   .field textarea { resize: vertical; }
 
+  /* Speaking the report (the voice attribute) */
+  .voice-row { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; flex-wrap: wrap; }
+  .voice-btn {
+    display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px; border-radius: 999px;
+    border: 1px solid var(--_border); background: transparent; color: inherit; cursor: pointer; font-size: 13px;
+  }
+  .voice-btn svg { width: 14px; height: 14px; }
+  .voice-btn[aria-pressed="true"] { border-color: var(--_error); color: var(--_error); }
+  .voice-btn[aria-pressed="true"] .voice-dot { animation: ghf-pulse 1s ease-in-out infinite; }
+  .voice-btn:focus-visible { outline: 2px solid var(--_popup-accent); outline-offset: 2px; }
+  .voice-btn:disabled { opacity: 0.5; cursor: default; }
+  .voice-note { font-size: 11px; opacity: 0.75; }
+  @keyframes ghf-pulse { 50% { opacity: 0.3; } }
+
   .char-count {
     font-size: 11px;
     color: var(--_border);
@@ -524,6 +538,21 @@ function canCopyImage() {
     (typeof ClipboardItem.supports !== 'function' || ClipboardItem.supports('image/png'));
 }
 
+const MIC_ICON = '<svg class="voice-dot" viewBox="0 0 24 24" fill="currentColor"><path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11h-2z"/></svg>';
+
+/** The browser's speech-to-text, where it has one (Chrome, Edge, Safari). */
+function speechApi() {
+  return typeof window !== 'undefined' ? (window.SpeechRecognition || window.webkitSpeechRecognition || null) : null;
+}
+
+/** A title from what was said: its first sentence, cut at a word to fit. */
+function titleFromSpeech(text, max = 80) {
+  const first = text.trim().split(/(?<=[.!?])\s+/)[0].replace(/[.!?]+$/, '');
+  if (first.length <= max) return first;
+  const cut = first.slice(0, max - 1);
+  return (cut.includes(' ') ? cut.slice(0, cut.lastIndexOf(' ')) : cut) + '…';
+}
+
 /** Stop "@name" from pinging a GitHub user (a zero-width space after the @). */
 function noMentions(s) {
   return String(s).replace(/(^|[^\w])@(?=\w)/g, '$1@\u200B');
@@ -553,7 +582,7 @@ function esc(str) {
 
 class GhFeedback extends HTMLElement {
   static get observedAttributes() {
-    return ['repo', 'endpoint', 'send-screenshot', 'token', 'position', 'theme', 'labels', 'button-text', 'trigger', 'no-severity', 'no-type-icons', 'icon', 'size', 'color', 'popup-color', 'types', 'border-color', 'border-width', 'border-radius', 'mode', 'template', 'template-field', 'heading'];
+    return ['repo', 'endpoint', 'send-screenshot', 'voice', 'voice-lang', 'token', 'position', 'theme', 'labels', 'button-text', 'trigger', 'no-severity', 'no-type-icons', 'icon', 'size', 'color', 'popup-color', 'types', 'border-color', 'border-width', 'border-radius', 'mode', 'template', 'template-field', 'heading'];
   }
 
   constructor() {
@@ -760,6 +789,59 @@ class GhFeedback extends HTMLElement {
    */
   close() { this._close(); }
 
+  /** Whether the form offers speaking (the voice attribute, and a browser that can). */
+  get canSpeak() { return this._canSpeak(); }
+  /** Whether it's listening now. */
+  get isListening() { return !!this._listening; }
+
+  /** Start listening: what's said is added to the description as it's heard. */
+  startVoice() {
+    const Api = speechApi();
+    const desc = this.shadowRoot?.querySelector('#ghf-desc');
+    if (!this._canSpeak() || !this._isOpen || this._listening || !desc || desc.disabled) return false;
+    let rec;
+    try { rec = new Api(); } catch { return false; }
+    rec.continuous = true;
+    rec.interimResults = true;
+    rec.lang = this.getAttribute('voice-lang') || document.documentElement.lang || navigator.language || 'en-US';
+    const before = desc.value.replace(/\s+$/, '');
+    const title = this.shadowRoot.querySelector('#ghf-title');
+    let heard = '', autoTitle = title && !title.value.trim() ? '' : null;
+    rec.onresult = (e) => {
+      if (this._rec !== rec) return;
+      let text = '';
+      for (let i = 0; i < e.results.length; i++) text += e.results[i][0].transcript;
+      heard = text.trim();
+      desc.value = ((before ? before + ' ' : '') + heard).slice(0, 2000);
+      desc.dispatchEvent(new Event('input'));
+      // An empty title follows the first sentence, until the reporter types one.
+      if (title && autoTitle !== null && title.value === autoTitle && heard) title.value = autoTitle = titleFromSpeech(heard);
+    };
+    rec.onerror = (e) => {
+      if (this._rec !== rec) return;
+      const why = { 'not-allowed': 'The microphone is blocked: allow it for this site to speak your report.',
+        'service-not-allowed': 'Speaking isn\'t available in this browser: type your report instead.',
+        'audio-capture': 'No microphone was found.',
+        network: 'Couldn\'t turn speech into text just now: try again, or type it.' }[e.error];
+      if (why) this._showError(why);
+    };
+    rec.onend = () => {
+      if (this._rec !== rec) return;
+      this._rec = null;
+      this._setListening(false);
+    };
+    try { rec.start(); } catch { return false; }
+    this._rec = rec;
+    this._setListening(true);
+    return true;
+  }
+
+  /** Stop listening, keeping what was heard. */
+  stopVoice() {
+    if (!this._rec) return;
+    try { this._rec.stop(); } catch { this._abortVoice(); }
+  }
+
   /**
    * Toggle the feedback popup open/closed programmatically.
    * Use with trigger="none" to control the popup from your own toggle button:
@@ -910,7 +992,11 @@ class GhFeedback extends HTMLElement {
             <input type="text" id="ghf-title" required maxlength="120" placeholder="Brief summary">
           </div>
           <div class="field">
-            <label for="ghf-desc">Description</label>
+            <label for="ghf-desc">Description</label>${this._canSpeak() ? `
+            <div class="voice-row">
+              <button class="voice-btn" type="button" aria-pressed="false">${MIC_ICON}<span class="voice-label">Speak</span></button>
+              <span class="voice-note">Your browser turns what you say into text, which may send it to its maker.</span>
+            </div>` : ''}
             <textarea id="ghf-desc" maxlength="2000" rows="4" placeholder="Details (optional, supports markdown)"></textarea>
             <div class="char-count">0 / 2000</div>
           </div>
@@ -957,6 +1043,9 @@ class GhFeedback extends HTMLElement {
 
     backdrop.addEventListener('click', () => this._close());
     closeBtn.addEventListener('click', () => this._close());
+    shadow.querySelector('.voice-btn')?.addEventListener('click', () => {
+      if (this._listening) this.stopVoice(); else this.startVoice();
+    });
 
     typePills.forEach(pill => {
       pill.addEventListener('click', () => {
@@ -1129,6 +1218,7 @@ class GhFeedback extends HTMLElement {
     const popup = shadow.querySelector('.popup');
 
     this._isOpen = false;
+    this._abortVoice();
     clearTimeout(this._focusTimer);
     this._focusTimer = null;
     if (trigger) trigger.setAttribute('aria-expanded', 'false');
@@ -1200,6 +1290,29 @@ class GhFeedback extends HTMLElement {
     )).filter(el => el.getClientRects().length > 0);
   }
 
+  _canSpeak() {
+    return this.hasAttribute('voice') && !!speechApi();
+  }
+
+  /** Stop listening at once, dropping anything not yet heard (closing, resetting, sending). */
+  _abortVoice() {
+    const rec = this._rec;
+    this._rec = null;
+    if (rec) { try { rec.abort(); } catch { /* already stopped */ } }
+    this._setListening(false);
+  }
+
+  _setListening(on) {
+    if (!!this._listening === on) return;
+    this._listening = on;
+    const btn = this.shadowRoot?.querySelector('.voice-btn');
+    if (btn) {
+      btn.setAttribute('aria-pressed', String(on));
+      btn.querySelector('.voice-label').textContent = on ? 'Stop' : 'Speak';
+    }
+    this.dispatchEvent(new CustomEvent('gh-feedback:voice', { bubbles: true, composed: true, detail: { listening: on } }));
+  }
+
   _resetForm() {
     const shadow = this.shadowRoot;
     const titleInput = shadow.querySelector('#ghf-title');
@@ -1211,6 +1324,7 @@ class GhFeedback extends HTMLElement {
     const submitBtn = shadow.querySelector('.submit-btn');
 
     this._submitId++;
+    this._abortVoice();
     this._clearScreenshot();
     const note = shadow.querySelector('.link-note');
     if (note) note.remove();
@@ -1255,6 +1369,9 @@ class GhFeedback extends HTMLElement {
     shadow.querySelector('#ghf-desc').disabled = disabled;
     shadow.querySelectorAll('.type-pill').forEach(p => p.disabled = disabled);
     shadow.querySelectorAll('.severity-pill').forEach(p => p.disabled = disabled);
+    const voice = shadow.querySelector('.voice-btn');
+    if (voice) voice.disabled = disabled;
+    if (disabled) this._abortVoice();
   }
 
   async _handleSubmit(event) {

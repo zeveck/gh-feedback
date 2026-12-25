@@ -39,6 +39,8 @@ A hosted copy is also available as a convenience:
 | `repo` | `string` | — | GitHub repository — either `owner/repo` or a full URL like `https://github.com/owner/repo` (both are normalized). Required. |
 | `endpoint` | `string` | — | URL of the proxy endpoint (recommended). Component POSTs JSON here. |
 | `send-screenshot` | boolean | — | Proxy mode: send the page's screenshot (see [Screenshots](#screenshots)) with the report, as a form, for a backend that keeps it, such as the bundled worker with its `SHOTS` storage. |
+| `voice` | boolean | — | A **Speak** button by the description: the reporter talks, and what they say is typed in (see [Speaking the report](#speaking-the-report)). Only where the browser can turn speech into text. |
+| `voice-lang` | `string` | the page's `lang` | The language to listen for, such as `en-GB`. |
 | `mode` | `string` | auto | `link`, `proxy` or `direct`. If unset: `endpoint` → proxy, `token` → direct, neither → link. |
 | `template` | `string` | — | Link mode: issue template or form to open, e.g. `bug.yml` (a file in the repo's `.github/ISSUE_TEMPLATE/`). |
 | `template-field` | `string` | `description` for forms, else `body` | Link mode: the URL parameter that carries the report. For a YAML issue form, the `id` of its textarea (GitHub ignores `body=` for forms). |
@@ -315,6 +317,15 @@ fb.getScreenshot = () => new Promise(resolve => canvas.toBlob(resolve, 'image/pn
 - The bundled worker keeps the picture in a Durable Object (the `SHOTS` binding in `wrangler.toml`), serves it at `/shot/<id>.jpg`, and shows it in the issue. Anyone with that unguessable address can see it, as with any picture in a public issue. It's read as bytes (no decoding), checked to really be a JPEG, PNG or WebP, at most 1 MB, and served only as that. Without `SHOTS`, the worker leaves the picture out and files the report.
 - **Pictures stay until you delete the worker** (deleting the issue doesn't delete its picture). Each takes up to 1 MB: Cloudflare's free plan holds 5 GB of them, after which reports go without pictures. Keep the `REPORTS` limit on with `SHOTS`, so nobody can fill it quickly.
 - Direct mode doesn't call it.
+
+## Speaking the report
+
+With the `voice` attribute, the form has a **Speak** button above the description. The reporter presses it and talks; the words appear in the description as they're heard (added after anything already there), and an empty title follows the first sentence until they type one. Press **Stop** (or send, or close the form) to stop listening.
+
+- It uses the browser's own speech-to-text (the Web Speech API): Chrome, Edge and Safari have it; Firefox doesn't, and there the button isn't shown. Electron apps have the API but usually can't use it (Chrome's service needs Google's keys), so leave `voice` off there.
+- Chrome sends the audio to Google to turn it into text, and Safari to Apple (or does it on the device); the form says so under the button.
+- The browser asks for the microphone the first time, per site. If it's refused, the form says how to allow it.
+- From your own code (a controller's button, say): `startVoice()` and `stopVoice()` (each returns nothing useful to wait for; `startVoice()` returns `false` if it can't start), `isListening`, `canSpeak`, and the `gh-feedback:voice` event, `{ listening }`, each time it starts or stops.
 
 ## TypeScript
 
