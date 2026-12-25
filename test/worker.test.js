@@ -585,4 +585,17 @@ describe('gh-feedback worker', () => {
     assert.strictEqual(pre.status, 204);
     assert.match(pre.headers.get('Access-Control-Allow-Headers'), /Content-Type/);
   });
+
+  it('transcribe: a daily total, kept in SHOTS, stops it for the day', async () => {
+    const SHOTS = shotsBinding();
+    const env = makeEnv({ AI: fakeAI(), SHOTS, VOICE_PER_DAY: '2', ALLOWED_ORIGINS: 'https://mysite.com' });
+    assert.strictEqual((await worker.fetch(audioReq(Buffer.from('a')), env)).status, 200);
+    assert.strictEqual((await worker.fetch(audioReq(Buffer.from('b')), env)).status, 200);
+    const third = await worker.fetch(audioReq(Buffer.from('c')), env);
+    assert.strictEqual(third.status, 503);
+    assert.match((await third.json()).error, /used a lot today/);
+    assert.strictEqual(env.AI.calls.length, 2, 'Whisper not asked past the total');
+    assert.ok([...SHOTS.objects.keys()].some((k) => /^voice-\d{4}-\d{2}-\d{2}$/.test(k)), 'one count a day');
+    assert.strictEqual((await worker.fetch(audioReq(Buffer.alloc(1_000_001)), env)).status, 413, '1 MB a recording');
+  });
 });

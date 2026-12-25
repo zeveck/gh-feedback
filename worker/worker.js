@@ -9,7 +9,8 @@
 // page sends (with send-screenshot) and shows it in the issue, served from /shot/<id>.
 // Without it, a screenshot sent is left out and the report still goes.
 // Optional: an AI binding (Workers AI) turns recordings sent to /transcribe into text
-// (voice-server), with a VOICE rate-limit binding to cap them per address.
+// (voice-server), with a VOICE rate-limit binding to cap them per address, and
+// (with SHOTS) a daily total of VOICE_PER_DAY recordings.
 
 const TYPE_LABELS = { bug: 'bug', feature: 'enhancement', question: 'question', ui: 'ui', docs: 'documentation', performance: 'performance' };
 const TYPE_DISPLAY = { bug: 'Bug', feature: 'Feature Request', question: 'Question', ui: 'UI', docs: 'Documentation', performance: 'Performance' };
@@ -60,7 +61,8 @@ async function readCapped(request, cap) {
 
 // Speaking a report where the browser can't turn speech into text (voice-server):
 // the recording goes to /transcribe, and Workers AI's Whisper writes it down.
-const MAX_AUDIO_BYTES = 2_000_000;   // a minute of speech is well under this
+const MAX_AUDIO_BYTES = 1_000_000;   // a minute of speech is well under this
+const VOICE_PER_DAY = 300;           // recordings a day in all, so nobody can run up the bill (VOICE_PER_DAY overrides)
 const AUDIO_TYPES = /^audio\/(webm|ogg|mp4|mpeg|x-m4a|aac|wav)$/;
 
 async function transcribe(request, env, url, origin, cors) {
@@ -77,6 +79,17 @@ async function transcribe(request, env, url, origin, cors) {
   const audio = await readCapped(request, MAX_AUDIO_BYTES);
   if (audio === null) return json({ error: 'Recording too long' }, 413, cors);
   if (!audio.length) return json({ text: '' }, 200, cors);
+  // A daily total, kept in the SHOTS storage when there is one: past it, speaking
+  // stops until tomorrow (UTC), whoever's sending.
+  if (env.SHOTS) {
+    let n = 0;
+    try {
+      const day = new Date().toISOString().slice(0, 10);
+      n = Number(await (await env.SHOTS.get(env.SHOTS.idFromName('voice-' + day)).fetch('https://shot/count', { method: 'POST' })).text());
+    } catch { /* never blocks */ }
+    if (n > (Number(env.VOICE_PER_DAY) || VOICE_PER_DAY))
+      return json({ error: 'Speaking has been used a lot today: type it instead.' }, 503, cors);
+  }
   const lang = /^[a-z]{2}\b/i.exec(url.searchParams.get('lang') || '')?.[0].toLowerCase();
   let result;
   try {
@@ -94,6 +107,12 @@ async function transcribe(request, env, url, origin, cors) {
 export class Shots {
   constructor(state) { this.storage = state.storage; }
   async fetch(request) {
+    // A day's count of recordings (one object per day, by name), for the daily cap.
+    if (new URL(request.url).pathname === '/count') {
+      const n = ((await this.storage.get('n')) || 0) + 1;
+      await this.storage.put('n', n);
+      return new Response(String(n));
+    }
     if (request.method === 'PUT') {
       await this.storage.put('shot', { bytes: await request.arrayBuffer(), type: request.headers.get('Content-Type') });
       return new Response(null, { status: 204 });

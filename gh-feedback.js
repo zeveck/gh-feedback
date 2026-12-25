@@ -341,6 +341,12 @@ const STYLES = `
   }
   .field textarea { resize: vertical; }
 
+  /* With a controller (the gamepad attribute) */
+  .pad-focus { outline: 3px solid var(--_popup-accent) !important; outline-offset: 2px; }
+  .pad-hints { margin-top: 10px; font-size: 12px; opacity: 0.85; text-align: center; }
+  .pad-hints[hidden] { display: none; }
+  .pad-hints b { font-weight: 600; }
+
   /* Speaking the report (the voice attribute) */
   .voice-row { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; flex-wrap: wrap; }
   .voice-row[hidden] { display: none; }
@@ -585,11 +591,12 @@ class ServerRecognition {
     if (!audio.size) return this._end();
     this.onworking?.();
     try {
+      this._upload = new AbortController();
       const res = await fetch(`${this.url}?lang=${encodeURIComponent(this.lang)}`,
-        { method: 'POST', headers: { 'Content-Type': audio.type }, body: audio });
+        { method: 'POST', headers: { 'Content-Type': audio.type }, body: audio, signal: this._upload.signal });
       if (this._done) return;
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) return this._fail(res.status === 429 ? 'busy' : res.status === 503 ? 'service-not-allowed' : 'network');
+      if (!res.ok) return this._fail(res.status === 429 ? 'busy' : res.status === 503 ? 'unavailable' : 'network');
       const text = typeof data.text === 'string' ? data.text.trim() : '';
       if (text) this.onresult?.({ results: [Object.assign([{ transcript: text }], { isFinal: true })] });
     } catch { if (!this._done) return this._fail('network'); }
@@ -602,10 +609,23 @@ class ServerRecognition {
     if (this._done) return;
     this._done = true;
     if (this._rec && this._rec.state === 'recording') { this._rec.onstop = null; this._rec.stop(); }
+    this._upload?.abort();
     this._release();
     this.onend?.();
   }
 }
+
+// What a controller's buttons are called (the standard mapping's numbers), on a
+// PlayStation pad and on the rest (Xbox-style).
+const PAD_NAMES = {
+  ps: { a: '✕', b: '○', x: '□', y: '△', start: 'Options' },
+  nintendo: { a: 'B', b: 'A', x: 'Y', y: 'X', start: '+' },   // by position: bottom is B there
+  xbox: { a: 'A', b: 'B', x: 'X', y: 'Y', start: 'Menu' },
+};
+const padKind = (id = '') => /045e|xbox|xinput/i.test(id) ? 'xbox'
+  : /054c|dualsense|dualshock|playstation|wireless controller/i.test(id) ? 'ps'
+  : /057e|pro controller|joy-con/i.test(id) ? 'nintendo' : 'xbox';
+const PAD = { A: 0, B: 1, X: 2, Y: 3, START: 9, UP: 12, DOWN: 13, LEFT: 14, RIGHT: 15 };
 
 const BROWSER_NOTE = 'Your browser may send what you say to its maker to turn it into text.';
 const SERVER_NOTE = 'What you say is recorded and sent to this site to be turned into text.';
@@ -648,7 +668,7 @@ function esc(str) {
 
 class GhFeedback extends HTMLElement {
   static get observedAttributes() {
-    return ['repo', 'endpoint', 'send-screenshot', 'voice', 'voice-lang', 'voice-server', 'token', 'position', 'theme', 'labels', 'button-text', 'trigger', 'no-severity', 'no-type-icons', 'icon', 'size', 'color', 'popup-color', 'types', 'border-color', 'border-width', 'border-radius', 'mode', 'template', 'template-field', 'heading'];
+    return ['repo', 'endpoint', 'send-screenshot', 'voice', 'voice-lang', 'voice-server', 'gamepad', 'token', 'position', 'theme', 'labels', 'button-text', 'trigger', 'no-severity', 'no-type-icons', 'icon', 'size', 'color', 'popup-color', 'types', 'border-color', 'border-width', 'border-radius', 'mode', 'template', 'template-field', 'heading'];
   }
 
   constructor() {
@@ -895,12 +915,13 @@ class GhFeedback extends HTMLElement {
     };
     rec.onerror = (e) => {
       if (this._rec !== rec) return;
-      const why = { 'not-allowed': 'The microphone is blocked: allow it for this site to speak your report.',
+      const why = { 'not-allowed': 'The microphone is blocked, or needs a tap or click on Speak first: allow it for this site to speak your report.',
         'service-not-allowed': 'Speaking isn\'t available in this browser: type your report instead.',
         'audio-capture': 'No microphone was found.',
         network: server ? 'Couldn\'t turn speech into text just now: try again, or type it.'
           : 'Speaking isn\'t working in this browser: type your report instead.',
-        busy: 'Too much speaking from here just now: try again in a minute, or type it.' }[e.error];
+        busy: 'Too much speaking from here just now: try again in a minute, or type it.',
+        unavailable: 'Speaking isn\'t available right now: type your report instead.' }[e.error];
       // A browser with the API but no service behind it (Brave, say) always fails:
       // the backend takes over if it can, or the button goes, for this visit.
       if (!server && (e.error === 'network' || e.error === 'service-not-allowed')) {
@@ -1101,12 +1122,14 @@ class GhFeedback extends HTMLElement {
             <button class="shot-remove" type="button">Remove</button>
           </div>
           <div class="error-msg" role="alert"></div>
-          <button class="submit-btn" type="button">${this._submitLabel()}</button>${this._getMode() === 'link' ? `
+          <button class="submit-btn" type="button">${this._submitLabel()}</button>${this.hasAttribute('gamepad') ? `
+          <div class="pad-hints" hidden aria-hidden="true"></div>` : ''}${this._getMode() === 'link' ? `
           <div class="link-hint">Opens GitHub to finish your report (you'll need a GitHub account).</div>` : ''}
         </div>
         <div class="success-msg" style="display:none">
           <div class="check">&#10003;</div>
-          <div class="success-text"></div>
+          <div class="success-text"></div>${this.hasAttribute('gamepad') ? `
+          <div class="pad-hints pad-done" hidden aria-hidden="true"></div>` : ''}
         </div>
       </div>
     `;
@@ -1303,6 +1326,7 @@ class GhFeedback extends HTMLElement {
       }
     };
     shadow.addEventListener('keydown', this._focusTrapHandler);
+    this._startPad();
 
     this.dispatchEvent(new CustomEvent('gh-feedback:open', { bubbles: true, composed: true }));
   }
@@ -1315,6 +1339,7 @@ class GhFeedback extends HTMLElement {
     const popup = shadow.querySelector('.popup');
 
     this._isOpen = false;
+    this._stopPad();
     this._abortVoice();
     clearTimeout(this._focusTimer);
     this._focusTimer = null;
@@ -1376,6 +1401,113 @@ class GhFeedback extends HTMLElement {
     }, 0);
 
     this.dispatchEvent(new CustomEvent('gh-feedback:close', { bubbles: true, composed: true }));
+  }
+
+  /** gamepad: while open, the form reads the controller itself. */
+  _startPad() {
+    if (!this.hasAttribute('gamepad') || this._padRaf || typeof navigator === 'undefined' || !navigator.getGamepads) return;
+    this._padPrev = null;          // the first look only notes what's held, so the press that opened it does nothing here
+    this._padBDown = false;
+    this._padStartOnDone = false;
+    this._padRepeat = null;
+    const loop = (t) => {
+      if (!this._isOpen) { this._padRaf = null; return; }
+      this._padRaf = requestAnimationFrame(loop);
+      try { this._padTick(t); } catch { /* a controller hiccup never breaks the form */ }
+    };
+    this._padRaf = requestAnimationFrame(loop);
+  }
+
+  _stopPad() {
+    if (this._padRaf) cancelAnimationFrame(this._padRaf);
+    this._padRaf = null;
+    this._padTalking = false;
+    this.shadowRoot?.querySelectorAll('.pad-focus').forEach(el => el.classList.remove('pad-focus'));
+  }
+
+  _padTick(now) {
+    // Only controllers with the standard layout: on another (Firefox with some
+    // pads, a wheel) the buttons mean other things, and a press could close the form.
+    const pads = Array.from(navigator.getGamepads() || []).filter(p => p && p.connected !== false && p.mapping === 'standard');
+    const down = new Set();
+    for (const p of pads) {
+      p.buttons.forEach((b, i) => { if (b.pressed || b.value > 0.5) down.add(i); });
+      const [ax = 0, ay = 0] = p.axes || [];
+      if (ay < -0.6) down.add(PAD.UP); else if (ay > 0.6) down.add(PAD.DOWN);
+      if (ax < -0.6) down.add(PAD.LEFT); else if (ax > 0.6) down.add(PAD.RIGHT);
+    }
+    // The names of the controller last used (else the first).
+    const used = pads.find(p => p.buttons.some(b => b.pressed)) || pads[0];
+    if (used) this._padKind = padKind(used.id);
+    if (pads.length) this._showPadHints(this._padKind || 'xbox');
+    const prev = this._padPrev;
+    this._padPrev = down;
+    if (!prev) return;
+    const pressed = (b) => down.has(b) && !prev.has(b);
+    const released = (b) => !down.has(b) && prev.has(b);
+    const shadow = this.shadowRoot;
+    const submitBtn = shadow.querySelector('.submit-btn');
+    const success = shadow.querySelector('.success-msg')?.style.display === 'block';
+
+    // B (and Start on the "filed" screen) close as they're let go: the page has
+    // seen them held all along, so letting go never reads as a press there.
+    if (pressed(PAD.B)) this._padBDown = true;   // pressed here, not already held as it opened
+    if (released(PAD.B) && this._padBDown) return this._close();
+    // Hold Y to talk.
+    if (pressed(PAD.Y) && !success && this.startVoice()) this._padTalking = true;
+    if (released(PAD.Y) && this._padTalking) { this._padTalking = false; this.stopVoice(); }
+    // Only a Start pressed on the "filed" screen closes it (not the one that sent it).
+    if (success && pressed(PAD.START)) this._padStartOnDone = true;
+    if (!success) this._padStartOnDone = false;
+    if (success && released(PAD.START) && this._padStartOnDone) return this._close();
+    if (!success && pressed(PAD.START) && submitBtn && !submitBtn.disabled) submitBtn.click();
+    // X: stops speaking if it's on; otherwise clears the description.
+    if (pressed(PAD.X) && !success) {
+      const desc = shadow.querySelector('#ghf-desc');
+      if (this._listening) this._abortVoice();
+      else if (desc && !desc.disabled) {
+        desc.value = '';
+        desc.dispatchEvent(new Event('input'));
+      }
+    }
+    if (pressed(PAD.A)) {
+      const el = shadow.activeElement;
+      if (el && (el.tagName === 'BUTTON' || el.tagName === 'A')) el.click();
+      else if (el && (el.id === 'ghf-desc' || el.id === 'ghf-title') && this._canSpeak()) {
+        if (this._listening) this.stopVoice(); else this.startVoice();
+      }
+    }
+    // The d-pad or a stick moves between the form's parts, repeating while held.
+    const dir = [PAD.UP, PAD.LEFT].some(b => down.has(b)) ? -1 : [PAD.DOWN, PAD.RIGHT].some(b => down.has(b)) ? 1 : 0;
+    if (!dir) { this._padRepeat = null; return; }
+    if (this._padRepeat && this._padRepeat.dir === dir && now < this._padRepeat.next) return;
+    this._padRepeat = { dir, next: now + (this._padRepeat?.dir === dir ? 150 : 400) };
+    this._padMove(dir);
+  }
+
+  _padMove(dir) {
+    const shadow = this.shadowRoot;
+    const focusable = this._getFocusableElements();
+    if (!focusable.length) return;
+    const i = focusable.indexOf(shadow.activeElement);
+    const next = focusable[i === -1 ? 0 : (i + dir + focusable.length) % focusable.length];
+    shadow.querySelectorAll('.pad-focus').forEach(el => el.classList.remove('pad-focus'));
+    next.focus();
+    next.classList.add('pad-focus');
+  }
+
+  _showPadHints(kind) {
+    const n = PAD_NAMES[kind];
+    const done = this.shadowRoot?.querySelector('.pad-done');
+    if (done) { done.innerHTML = `<b>${n.start}</b> or <b>${n.b}</b> to close`; done.hidden = false; }
+    const hints = this.shadowRoot?.querySelector('.pad-hints');
+    if (!hints || (!hints.hidden && hints.dataset.kind === kind)) return;
+    const parts = [];
+    if (this._canSpeak()) parts.push(`Hold <b>${n.y}</b> to talk`);
+    parts.push(`<b>${n.a}</b> to press`, `<b>${n.x}</b> to clear`, `<b>${n.start}</b> to send`, `<b>${n.b}</b> to close`);
+    hints.innerHTML = parts.join(' · ');
+    hints.dataset.kind = kind;
+    hints.hidden = false;
   }
 
   _getFocusableElements() {
