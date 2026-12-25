@@ -8,7 +8,8 @@ const fakeMic = () => {
   delete window.SpeechRecognition; delete window.webkitSpeechRecognition;
   window.__tracks = [];
   window.__micAnswer = 'yes';
-  navigator.mediaDevices.getUserMedia = async () => {
+  // On the prototype: WebKit doesn't keep a property set on navigator.mediaDevices itself.
+  MediaDevices.prototype.getUserMedia = async () => {
     if (window.__micAnswer === 'no') throw new DOMException('denied', 'NotAllowedError');
     const track = { stopped: false, stop() { this.stopped = true; } };
     window.__tracks.push(track);
@@ -144,5 +145,13 @@ test.describe('voice through the backend', () => {
     await page.waitForFunction(() => window.__recorder?.state === 'recording');
     await click(page, '.voice-btn');
     await page.waitForFunction(() => document.getElementById('v').shadowRoot.querySelector('#ghf-desc').value === 'Stuck on the ladder.');
+  });
+
+  test('no microphone at all is said as that', async ({ page }) => {
+    await page.evaluate(() => { MediaDevices.prototype.getUserMedia = async () => { throw new DOMException('Invalid constraint', 'OverconstrainedError'); }; });
+    await addForm(page, 'voice-server');
+    await click(page, '.voice-btn');
+    await page.waitForFunction(() => !document.getElementById('v').isListening);
+    expect(await q(page, '.error-msg', 'textContent')).toBe('No microphone was found.');
   });
 });

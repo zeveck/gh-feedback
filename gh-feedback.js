@@ -567,7 +567,8 @@ class ServerRecognition {
   async _go() {
     let stream;
     try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); } catch (e) {
-      return this._fail(e && e.name === 'NotFoundError' ? 'audio-capture' : 'not-allowed');
+      // No microphone shows up as NotFoundError, or (Safari) OverconstrainedError.
+      return this._fail(e && (e.name === 'NotFoundError' || e.name === 'OverconstrainedError') ? 'audio-capture' : 'not-allowed');
     }
     if (this._done) { stream.getTracks().forEach(t => t.stop()); return; }
     this._stream = stream;
