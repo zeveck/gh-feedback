@@ -323,7 +323,7 @@ fb.getScreenshot = () => new Promise(resolve => canvas.toBlob(resolve, 'image/pn
 With the `voice` attribute, the form has a **Speak** button above the description. The reporter presses it and talks; the words appear in the description as they're heard (added after anything already there), and an empty title follows the first sentence until they type one. Press **Stop** (or send, or close the form) to stop listening.
 
 - It uses the browser's own speech-to-text (the Web Speech API): Chrome, Edge and Safari have it; Firefox doesn't, and there the button isn't shown. Electron apps have the API but usually can't use it (Chrome's service needs Google's keys), so leave `voice` off there.
-- Chrome sends the audio to Google to turn it into text, and Safari to Apple (or does it on the device); the form says so under the button.
+- Chrome sends the audio to Google to turn it into text, and Safari to Apple (or does it on the device); the form says so beside the button.
 - The browser asks for the microphone the first time, per site. If it's refused, the form says how to allow it.
 - From your own code (a controller's button, say): `startVoice()` and `stopVoice()` (each returns nothing useful to wait for; `startVoice()` returns `false` if it can't start), `isListening`, `canSpeak`, and the `gh-feedback:voice` event, `{ listening }`, each time it starts or stops.
 

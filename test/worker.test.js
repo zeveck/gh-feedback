@@ -540,4 +540,49 @@ describe('gh-feedback worker', () => {
     assert.strictEqual(res.status, 201);
     assert.ok(!box.sent.body.includes('![Screenshot]'));
   });
+
+  // Speaking where the browser can't (voice-server): /transcribe with Workers AI
+  function fakeAI(reply = { text: ' I fell through the floor. ' }) {
+    const calls = [];
+    return { calls, run: async (model, input) => {
+      calls.push({ model, input, bytes: input.audio?.body ? Buffer.from(await new Response(input.audio.body).arrayBuffer()) : null });
+      if (reply instanceof Error) throw reply;
+      return reply;
+    } };
+  }
+  const audioReq = (bytes, type = 'audio/webm', query = '?lang=en-GB', headers = {}) =>
+    new Request(`https://proxy.example.com/transcribe${query}`, { method: 'POST', body: bytes,
+      headers: { 'Content-Type': type, Origin: 'https://mysite.com', ...headers } });
+
+  it('turns a recording into text with Whisper, passing the bytes as they are', async () => {
+    const AI = fakeAI();
+    const res = await worker.fetch(audioReq(Buffer.from('webm-bytes'), 'audio/webm;codecs=opus'), makeEnv({ AI, ALLOWED_ORIGINS: 'https://mysite.com' }));
+    assert.strictEqual(res.status, 200);
+    assert.deepStrictEqual(await res.json(), { text: 'I fell through the floor.' });
+    assert.strictEqual(AI.calls[0].model, '@cf/openai/whisper-large-v3-turbo');
+    assert.strictEqual(AI.calls[0].input.audio.contentType, 'audio/webm');
+    assert.strictEqual(AI.calls[0].input.language, 'en');
+    assert.deepStrictEqual(AI.calls[0].bytes, Buffer.from('webm-bytes'));
+    assert.strictEqual(res.headers.get('Access-Control-Allow-Origin'), 'https://mysite.com');
+  });
+
+  it('transcribe: only with AI, only from allowed sites, only audio, only so long, and limited', async () => {
+    const env = makeEnv({ AI: fakeAI(), ALLOWED_ORIGINS: 'https://mysite.com' });
+    assert.strictEqual((await worker.fetch(audioReq(Buffer.from('x')), makeEnv())).status, 404);
+    assert.strictEqual((await worker.fetch(audioReq(Buffer.from('x'), 'audio/webm', '', { Origin: 'https://evil.example' }), env)).status, 403);
+    assert.strictEqual((await worker.fetch(audioReq(Buffer.from('x'), 'text/html'), env)).status, 415);
+    assert.strictEqual((await worker.fetch(audioReq(Buffer.alloc(2_000_001)), env)).status, 413);
+    let left = 1;
+    const VOICE = { limit: async () => ({ success: left-- > 0 }) };
+    assert.strictEqual((await worker.fetch(audioReq(Buffer.from('x')), { ...env, VOICE })).status, 200);
+    assert.strictEqual((await worker.fetch(audioReq(Buffer.from('x')), { ...env, VOICE })).status, 429);
+    // Past the daily allowance (or any failure): said plainly.
+    const down = await worker.fetch(audioReq(Buffer.from('x')), makeEnv({ AI: fakeAI(new Error('4006: daily free allocation')) }));
+    assert.strictEqual(down.status, 503);
+    assert.match((await down.json()).error, /type it instead/);
+    // A preflight is answered, so a browser may send audio.
+    const pre = await worker.fetch(new Request('https://proxy.example.com/transcribe', { method: 'OPTIONS', headers: { Origin: 'https://mysite.com' } }), env);
+    assert.strictEqual(pre.status, 204);
+    assert.match(pre.headers.get('Access-Control-Allow-Headers'), /Content-Type/);
+  });
 });

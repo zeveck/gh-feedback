@@ -343,13 +343,14 @@ const STYLES = `
 
   /* Speaking the report (the voice attribute) */
   .voice-row { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; flex-wrap: wrap; }
+  .voice-row[hidden] { display: none; }
   .voice-btn {
     display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px; border-radius: 999px;
     border: 1px solid var(--_border); background: transparent; color: inherit; cursor: pointer; font-size: 13px;
   }
   .voice-btn svg { width: 14px; height: 14px; }
-  .voice-btn[aria-pressed="true"] { border-color: var(--_error); color: var(--_error); }
-  .voice-btn[aria-pressed="true"] .voice-dot { animation: ghf-pulse 1s ease-in-out infinite; }
+  .voice-btn.listening { border-color: var(--_error); color: var(--_error); }
+  .voice-btn.listening .voice-dot { animation: ghf-pulse 1s ease-in-out infinite; }
   .voice-btn:focus-visible { outline: 2px solid var(--_popup-accent); outline-offset: 2px; }
   .voice-btn:disabled { opacity: 0.5; cursor: default; }
   .voice-note { font-size: 11px; opacity: 0.75; }
@@ -545,6 +546,71 @@ function speechApi() {
   return typeof window !== 'undefined' ? (window.SpeechRecognition || window.webkitSpeechRecognition || null) : null;
 }
 
+/**
+ * Speech-to-text by the page's own backend (voice-server): records what's said
+ * and sends it there when it stops. Speaks the same language as the browser's
+ * recognizer: start(), stop(), abort(), onresult, onerror, onend, plus onworking
+ * while the backend writes it down.
+ */
+const MAX_RECORDING_MS = 60_000;
+class ServerRecognition {
+  constructor(url) { this.url = url; this.lang = 'en-US'; this._chunks = []; this._done = false; }
+  start() {
+    this._go().catch(() => this._fail('network'));
+  }
+  async _go() {
+    let stream;
+    try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); } catch (e) {
+      return this._fail(e && e.name === 'NotFoundError' ? 'audio-capture' : 'not-allowed');
+    }
+    if (this._done) { stream.getTracks().forEach(t => t.stop()); return; }
+    this._stream = stream;
+    const type = ['audio/webm;codecs=opus', 'audio/ogg;codecs=opus', 'audio/mp4', 'audio/webm']
+      .find(t => window.MediaRecorder.isTypeSupported?.(t)) || '';
+    const rec = this._rec = new MediaRecorder(stream, type ? { mimeType: type } : undefined);
+    rec.ondataavailable = (e) => { if (e.data && e.data.size) this._chunks.push(e.data); };
+    rec.onstop = () => this._send(rec.mimeType || type || 'audio/webm');
+    rec.start();
+    this._timer = setTimeout(() => this.stop(), MAX_RECORDING_MS);
+  }
+  _release() {
+    clearTimeout(this._timer);
+    this._stream?.getTracks().forEach(t => t.stop());
+    this._stream = null;
+  }
+  async _send(type) {
+    this._release();
+    if (this._done) return;
+    const audio = new Blob(this._chunks, { type: type.split(';')[0] });
+    if (!audio.size) return this._end();
+    this.onworking?.();
+    try {
+      const res = await fetch(`${this.url}?lang=${encodeURIComponent(this.lang)}`,
+        { method: 'POST', headers: { 'Content-Type': audio.type }, body: audio });
+      if (this._done) return;
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) return this._fail(res.status === 429 ? 'busy' : res.status === 503 ? 'service-not-allowed' : 'network');
+      const text = typeof data.text === 'string' ? data.text.trim() : '';
+      if (text) this.onresult?.({ results: [Object.assign([{ transcript: text }], { isFinal: true })] });
+    } catch { if (!this._done) return this._fail('network'); }
+    this._end();
+  }
+  _fail(error) { if (this._done) return; this.onerror?.({ error }); this._end(); }
+  _end() { if (this._done) return; this._done = true; this._release(); this.onend?.(); }
+  stop() { if (this._rec && this._rec.state === 'recording') this._rec.stop(); else if (!this._rec) this.abort(); }
+  abort() {
+    if (this._done) return;
+    this._done = true;
+    if (this._rec && this._rec.state === 'recording') { this._rec.onstop = null; this._rec.stop(); }
+    this._release();
+    this.onend?.();
+  }
+}
+
+const BROWSER_NOTE = 'Your browser may send what you say to its maker to turn it into text.';
+const SERVER_NOTE = 'What you say is recorded and sent to this site to be turned into text.';
+const shadowFieldsDisabled = (el) => el.shadowRoot?.querySelector('#ghf-desc')?.disabled;
+
 /** A title from what was said: its first sentence, cut at a word to fit. */
 function titleFromSpeech(text, max = 80) {
   const first = text.trim().split(/(?<=[.!?])\s+/)[0].replace(/[.!?]+$/, '');
@@ -582,7 +648,7 @@ function esc(str) {
 
 class GhFeedback extends HTMLElement {
   static get observedAttributes() {
-    return ['repo', 'endpoint', 'send-screenshot', 'voice', 'voice-lang', 'token', 'position', 'theme', 'labels', 'button-text', 'trigger', 'no-severity', 'no-type-icons', 'icon', 'size', 'color', 'popup-color', 'types', 'border-color', 'border-width', 'border-radius', 'mode', 'template', 'template-field', 'heading'];
+    return ['repo', 'endpoint', 'send-screenshot', 'voice', 'voice-lang', 'voice-server', 'token', 'position', 'theme', 'labels', 'button-text', 'trigger', 'no-severity', 'no-type-icons', 'icon', 'size', 'color', 'popup-color', 'types', 'border-color', 'border-width', 'border-radius', 'mode', 'template', 'template-field', 'heading'];
   }
 
   constructor() {
@@ -796,23 +862,33 @@ class GhFeedback extends HTMLElement {
 
   /** Start listening: what's said is added to the description as it's heard. */
   startVoice() {
-    const Api = speechApi();
+    const server = this._voiceByServer();
+    const Api = server ? null : speechApi();
     const desc = this.shadowRoot?.querySelector('#ghf-desc');
     if (!this._canSpeak() || !this._isOpen || this._listening || !desc || desc.disabled) return false;
     let rec;
-    try { rec = new Api(); } catch { return false; }
-    rec.continuous = true;
+    try { rec = server ? new ServerRecognition(this._voiceUrl()) : new Api(); } catch { return false; }
+    // Android's continuous mode repeats earlier words in each result: one phrase at a time there.
+    rec.continuous = !/Android/i.test(navigator.userAgent);
     rec.interimResults = true;
     rec.lang = this.getAttribute('voice-lang') || document.documentElement.lang || navigator.language || 'en-US';
     const before = desc.value.replace(/\s+$/, '');
     const title = this.shadowRoot.querySelector('#ghf-title');
-    let heard = '', autoTitle = title && !title.value.trim() ? '' : null;
+    let lastSet = desc.value, heard = '', autoTitle = title && !title.value.trim() ? '' : null;
     rec.onresult = (e) => {
       if (this._rec !== rec) return;
       let text = '';
-      for (let i = 0; i < e.results.length; i++) text += e.results[i][0].transcript;
-      heard = text.trim();
-      desc.value = ((before ? before + ' ' : '') + heard).slice(0, 2000);
+      for (let i = 0; i < e.results.length; i++) text += ' ' + e.results[i][0].transcript.trim();
+      heard = text.replace(/\s+/g, ' ').trim();
+      if (lastSet !== null && desc.value !== lastSet) {
+        // The reporter typed since: never undo it. A recording's words go after
+        // what's there now; the browser's later guesses are let go.
+        if (!server) return;
+        desc.value = (desc.value.replace(/\s+$/, '') + ' ' + heard).trim().slice(0, 2000);
+      } else {
+        desc.value = ((before ? before + ' ' : '') + heard).slice(0, 2000);
+      }
+      lastSet = desc.value;
       desc.dispatchEvent(new Event('input'));
       // An empty title follows the first sentence, until the reporter types one.
       if (title && autoTitle !== null && title.value === autoTitle && heard) title.value = autoTitle = titleFromSpeech(heard);
@@ -822,8 +898,27 @@ class GhFeedback extends HTMLElement {
       const why = { 'not-allowed': 'The microphone is blocked: allow it for this site to speak your report.',
         'service-not-allowed': 'Speaking isn\'t available in this browser: type your report instead.',
         'audio-capture': 'No microphone was found.',
-        network: 'Couldn\'t turn speech into text just now: try again, or type it.' }[e.error];
+        network: server ? 'Couldn\'t turn speech into text just now: try again, or type it.'
+          : 'Speaking isn\'t working in this browser: type your report instead.',
+        busy: 'Too much speaking from here just now: try again in a minute, or type it.' }[e.error];
+      // A browser with the API but no service behind it (Brave, say) always fails:
+      // the backend takes over if it can, or the button goes, for this visit.
+      if (!server && (e.error === 'network' || e.error === 'service-not-allowed')) {
+        this._browserVoiceFailed = true;
+        if (this._serverVoiceWorks()) {
+          const note = this.shadowRoot.querySelector('.voice-note');
+          if (note) note.textContent = SERVER_NOTE;
+          return this._showError('Your browser couldn\'t do it: press Speak again to send it to this site instead.');
+        }
+        const row = this.shadowRoot.querySelector('.voice-row');
+        if (row) row.hidden = true;
+      }
       if (why) this._showError(why);
+    };
+    rec.onworking = () => {
+      if (this._rec !== rec) return;
+      const btn = this.shadowRoot.querySelector('.voice-btn');
+      if (btn) { btn.disabled = true; btn.querySelector('.voice-label').textContent = 'Writing it down…'; }
     };
     rec.onend = () => {
       if (this._rec !== rec) return;
@@ -994,8 +1089,8 @@ class GhFeedback extends HTMLElement {
           <div class="field">
             <label for="ghf-desc">Description</label>${this._canSpeak() ? `
             <div class="voice-row">
-              <button class="voice-btn" type="button" aria-pressed="false">${MIC_ICON}<span class="voice-label">Speak</span></button>
-              <span class="voice-note">Your browser turns what you say into text, which may send it to its maker.</span>
+              <button class="voice-btn" type="button" aria-describedby="ghf-voice-note">${MIC_ICON}<span class="voice-label">Speak</span></button>
+              <span class="voice-note" id="ghf-voice-note">${this._voiceByServer() ? SERVER_NOTE : BROWSER_NOTE}</span>
             </div>` : ''}
             <textarea id="ghf-desc" maxlength="2000" rows="4" placeholder="Details (optional, supports markdown)"></textarea>
             <div class="char-count">0 / 2000</div>
@@ -1043,6 +1138,8 @@ class GhFeedback extends HTMLElement {
 
     backdrop.addEventListener('click', () => this._close());
     closeBtn.addEventListener('click', () => this._close());
+    // Typing in the description while listening stops it, so the next words heard never undo the typing.
+    descTextarea.addEventListener('input', (e) => { if (e.isTrusted && this._listening) this.stopVoice(); });
     shadow.querySelector('.voice-btn')?.addEventListener('click', () => {
       if (this._listening) this.stopVoice(); else this.startVoice();
     });
@@ -1291,7 +1388,24 @@ class GhFeedback extends HTMLElement {
   }
 
   _canSpeak() {
-    return this.hasAttribute('voice') && !!speechApi();
+    return this.hasAttribute('voice') && ((!!speechApi() && !this._browserVoiceFailed) || this._serverVoiceWorks());
+  }
+
+  /** voice-server: the backend can turn recordings into text (proxy mode, a browser that records). */
+  _serverVoiceWorks() {
+    return this.hasAttribute('voice-server') && this._getMode() === 'proxy' && !!this.getAttribute('endpoint') &&
+      typeof window !== 'undefined' && !!window.MediaRecorder && !!navigator.mediaDevices?.getUserMedia;
+  }
+
+  /** Whether speaking goes through the backend: where the browser can't, or voice-server="always". */
+  _voiceByServer() {
+    if (!this._serverVoiceWorks()) return false;
+    return this.getAttribute('voice-server') === 'always' || !speechApi() || !!this._browserVoiceFailed;
+  }
+
+  /** The backend's speech-to-text address: "transcribe" beside the endpoint. */
+  _voiceUrl() {
+    return new URL('transcribe', new URL(this.getAttribute('endpoint'), location.href)).href;
   }
 
   /** Stop listening at once, dropping anything not yet heard (closing, resetting, sending). */
@@ -1307,8 +1421,9 @@ class GhFeedback extends HTMLElement {
     this._listening = on;
     const btn = this.shadowRoot?.querySelector('.voice-btn');
     if (btn) {
-      btn.setAttribute('aria-pressed', String(on));
+      btn.classList.toggle('listening', on);
       btn.querySelector('.voice-label').textContent = on ? 'Stop' : 'Speak';
+      if (!on) btn.disabled = !!shadowFieldsDisabled(this);
     }
     this.dispatchEvent(new CustomEvent('gh-feedback:voice', { bubbles: true, composed: true, detail: { listening: on } }));
   }

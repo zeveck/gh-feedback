@@ -25,3 +25,15 @@ class_name = "Shots"
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["Shots"]
+
+# Speaking a report where the browser can't (voice-server): Workers AI's Whisper
+# turns the recording into text, within Cloudflare's free daily allowance (about
+# 200 minutes of speech). At most 10 recordings a minute from one address.
+# Remove both blocks to leave it out.
+[ai]
+binding = "AI"
+
+[[ratelimits]]
+name = "VOICE"
+namespace_id = "1003"
+simple = { limit = 10, period = 60 }

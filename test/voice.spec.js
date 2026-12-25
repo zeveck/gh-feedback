@@ -39,9 +39,11 @@ test.describe('voice', () => {
 
   test('Speak fills the description as it hears, and an empty title from the first sentence', async ({ page }) => {
     await addForm(page);
-    expect(await q(page, '.voice-note', 'textContent')).toMatch(/may send it to its maker/);
+    expect(await q(page, '.voice-note', 'textContent')).toMatch(/may send what you say to its maker/);
     await click(page, '.voice-btn');
-    expect(await q(page, '.voice-btn', 'ariaPressed')).toBe('true');
+    expect(await q(page, '.voice-btn', 'className')).toMatch(/listening/);
+    expect(await q(page, '.voice-btn', 'ariaPressed')).toBeNull();
+    expect(await page.evaluate(() => document.getElementById('v').shadowRoot.querySelector('.voice-btn').getAttribute('aria-describedby'))).toBe('ghf-voice-note');
     expect(await page.evaluate(() => document.getElementById('v').isListening)).toBe(true);
     await page.evaluate(() => window.__say('I fell through the floor', false));
     expect(await q(page, '#ghf-desc', 'value')).toBe('I fell through the floor');
@@ -121,5 +123,33 @@ test.describe('voice', () => {
     expect(await page.evaluate(() => window.__rec.lang)).toBe('fr-FR');
     await page.evaluate(() => { const v = document.getElementById('v'); v.close(); v.setAttribute('voice-lang', 'de-DE'); v.open(); v.startVoice(); });
     expect(await page.evaluate(() => window.__rec.lang)).toBe('de-DE');
+  });
+
+  test('typing while it listens stops it, and nothing heard later undoes the typing', async ({ page }) => {
+    await addForm(page);
+    await click(page, '.voice-btn');
+    await page.evaluate(() => window.__say('I fell thru the flor', false));
+    await page.locator('gh-feedback#v').locator('#ghf-desc').press('End');
+    await page.locator('gh-feedback#v').locator('#ghf-desc').pressSequentially('!');
+    expect(await page.evaluate(() => window.__recs[0].state)).toBe('stopped');
+    await page.evaluate(() => window.__say('I fell through the floor'));
+    expect(await q(page, '#ghf-desc', 'value')).toBe('I fell thru the flor!');
+  });
+
+  test('words from separate results are spaced, and a browser with no service behind it hides Speak', async ({ page }) => {
+    await addForm(page);
+    await click(page, '.voice-btn');
+    await page.evaluate(() => {
+      const r = window.__rec;
+      const a = [{ transcript: 'I fell through the floor.' }]; a.isFinal = true;
+      const b = [{ transcript: 'It was near the tree' }]; b.isFinal = true;
+      r.onresult({ results: [a, b] });
+    });
+    expect(await q(page, '#ghf-desc', 'value')).toBe('I fell through the floor. It was near the tree');
+    await page.evaluate(() => window.__fail('network'));
+    await page.waitForFunction(() => !document.getElementById('v').isListening);
+    expect(await q(page, '.error-msg', 'textContent')).toMatch(/isn't working in this browser: type your report instead/);
+    expect(await q(page, '.voice-row', 'hidden')).toBe(true);
+    expect(await page.evaluate(() => document.getElementById('v').canSpeak)).toBe(false);
   });
 });

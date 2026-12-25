@@ -8,6 +8,8 @@
 // Optional: a SHOTS Durable Object binding (see wrangler.toml) keeps the screenshot a
 // page sends (with send-screenshot) and shows it in the issue, served from /shot/<id>.
 // Without it, a screenshot sent is left out and the report still goes.
+// Optional: an AI binding (Workers AI) turns recordings sent to /transcribe into text
+// (voice-server), with a VOICE rate-limit binding to cap them per address.
 
 const TYPE_LABELS = { bug: 'bug', feature: 'enhancement', question: 'question', ui: 'ui', docs: 'documentation', performance: 'performance' };
 const TYPE_DISPLAY = { bug: 'Bug', feature: 'Feature Request', question: 'Question', ui: 'UI', docs: 'Documentation', performance: 'Performance' };
@@ -54,6 +56,38 @@ async function readCapped(request, cap) {
   let at = 0;
   for (const p of parts) { out.set(p, at); at += p.byteLength; }
   return out;
+}
+
+// Speaking a report where the browser can't turn speech into text (voice-server):
+// the recording goes to /transcribe, and Workers AI's Whisper writes it down.
+const MAX_AUDIO_BYTES = 2_000_000;   // a minute of speech is well under this
+const AUDIO_TYPES = /^audio\/(webm|ogg|mp4|mpeg|x-m4a|aac|wav)$/;
+
+async function transcribe(request, env, url, origin, cors) {
+  if (!env.AI) return json({ error: 'Not found' }, 404, cors);
+  if (!originAllowed(origin, env)) return json({ error: 'Origin not allowed' }, 403, cors);
+  if (env.VOICE) {
+    let ok = true;
+    try { ({ success: ok } = await env.VOICE.limit({ key: request.headers.get('CF-Connecting-IP') || 'unknown' })); } catch { /* never blocks */ }
+    if (!ok) return json({ error: 'Too many recordings from here just now. Try again in a minute.' }, 429, cors);
+  }
+  const type = (request.headers.get('Content-Type') || '').split(';')[0].trim().toLowerCase();
+  if (!AUDIO_TYPES.test(type)) return json({ error: 'Send the recording as audio (webm, ogg, mp4 or wav)' }, 415, cors);
+  if (Number(request.headers.get('Content-Length')) > MAX_AUDIO_BYTES) return json({ error: 'Recording too long' }, 413, cors);
+  const audio = await readCapped(request, MAX_AUDIO_BYTES);
+  if (audio === null) return json({ error: 'Recording too long' }, 413, cors);
+  if (!audio.length) return json({ text: '' }, 200, cors);
+  const lang = /^[a-z]{2}\b/i.exec(url.searchParams.get('lang') || '')?.[0].toLowerCase();
+  let result;
+  try {
+    // The bytes go as they are (no re-encoding), with their type.
+    result = await env.AI.run('@cf/openai/whisper-large-v3-turbo',
+      { audio: { body: new Response(audio).body, contentType: type }, ...(lang ? { language: lang } : {}) });
+  } catch {
+    // Past the account's daily allowance, or the model unavailable: say so plainly.
+    return json({ error: 'Speaking isn\'t available right now: type it instead.' }, 503, cors);
+  }
+  return json({ text: typeof result?.text === 'string' ? result.text.trim().slice(0, 2000) : '' }, 200, cors);
 }
 
 /** One screenshot, kept in its own Durable Object (SQLite storage). */
@@ -142,6 +176,7 @@ export default {
       } });
     }
     if (request.method !== 'POST') return json({ error: 'Method not allowed' }, 405, cors);
+    if (url.pathname === '/transcribe') return transcribe(request, env, url, origin, cors);
     if (url.pathname !== '/' && url.pathname !== '/feedback') return json({ error: 'Not found' }, 404, cors);
     if (!originAllowed(origin, env)) return json({ error: 'Origin not allowed' }, 403, cors);
     if (!env.GITHUB_TOKEN || !env.GITHUB_REPO) return json({ error: 'Server misconfigured' }, 500, cors);
