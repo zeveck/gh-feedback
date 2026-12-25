@@ -14,6 +14,14 @@ const fakeMic = () => {
     window.__tracks.push(track);
     return { getTracks: () => [track] };
   };
+  // What was sent to /transcribe, read in the page (WebKit's test tooling can't
+  // show a file body in an intercepted request).
+  window.__sentAudio = [];
+  const realFetch = window.fetch;
+  window.fetch = async (url, init) => {
+    if (String(url).includes('/transcribe') && init?.body instanceof Blob) window.__sentAudio.push({ type: init.body.type, text: await init.body.text() });
+    return realFetch(url, init);
+  };
   window.MediaRecorder = class {
     static isTypeSupported(t) { return t === 'audio/ogg;codecs=opus'; }
     constructor(stream, opts) { this.mimeType = opts?.mimeType || ''; this.state = 'inactive'; window.__recorder = this; }
@@ -60,7 +68,7 @@ test.describe('voice through the backend', () => {
     await page.waitForFunction(() => !document.getElementById('v').isListening);
     expect(sent.url).toMatch(/\/transcribe\?lang=en-GB$/);
     expect(sent.type).toBe('audio/ogg');
-    expect(sent.body).toBe('spoken-audio');
+    expect(await page.evaluate(() => window.__sentAudio)).toEqual([{ type: 'audio/ogg', text: 'spoken-audio' }]);
     expect(await q(page, '#ghf-desc', 'value')).toBe('The door on level three never opens. Even with the key.');
     expect(await q(page, '#ghf-title', 'value')).toBe('The door on level three never opens');
     expect(await q(page, '.voice-btn', 'disabled')).toBe(false);
@@ -90,6 +98,8 @@ test.describe('voice through the backend', () => {
     for (const [status, words] of [[429, /Too much speaking/], [503, /type your report instead/], [500, /Couldn't turn speech into text/]]) {
       await page.unroute('**/transcribe**');
       await page.route('**/transcribe**', (route) => route.fulfill({ status, contentType: 'application/json', body: '{"error":"x"}' }));
+      await page.waitForFunction(() => { const v = document.getElementById('v'); return !v.isListening && !v.shadowRoot.querySelector('.voice-btn').disabled; });
+      await page.evaluate(() => { window.__recorder = null; });
       await click(page, '.voice-btn');
       await page.waitForFunction(() => window.__recorder?.state === 'recording');
       await click(page, '.voice-btn');

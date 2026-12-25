@@ -8,7 +8,8 @@ const fakes = () => {
   const buttons = Array.from({ length: 17 }, () => ({ pressed: false, value: 0 }));
   window.__pad = { id: 'Xbox Wireless Controller (STANDARD GAMEPAD Vendor: 045e)', mapping: 'standard', buttons, axes: [0, 0, 0, 0], connected: true,
     press(i) { buttons[i].pressed = true; buttons[i].value = 1; }, release(i) { buttons[i].pressed = false; buttons[i].value = 0; } };
-  navigator.getGamepads = () => [window.__pad, null, null, null];
+  window.__reads = 0;   // how many times the form has looked at the controller
+  navigator.getGamepads = () => { window.__reads++; return [window.__pad, null, null, null]; };
   window.__recs = [];
   window.SpeechRecognition = window.webkitSpeechRecognition = class {
     constructor() { this.state = 'new'; window.__recs.push(this); window.__rec = this; }
@@ -24,14 +25,20 @@ async function addForm(page, attrs = 'gamepad voice') {
     document.getElementById('v').open();
   }, attrs);
   await page.waitForFunction(() => document.getElementById('v').shadowRoot.querySelector('.popup.open'));
-  await page.waitForTimeout(100);
+  await frames(page);
 }
-// A press held for a few frames, then let go.
+// Wait until the form has looked at the controller n more times (frames vary by browser).
+// (A closed form stops looking, so after half a second it stops waiting.)
+const frames = async (page, n = 3) => {
+  const start = await page.evaluate(() => [window.__reads, Date.now()]);
+  await page.waitForFunction(([s, t, n]) => window.__reads >= s + n || Date.now() - t > 500, [...start, n]);
+};
+// A press held for a few looks, then let go.
 async function tap(page, i) {
   await page.evaluate((i) => window.__pad.press(i), i);
-  await page.waitForTimeout(80);
+  await frames(page);
   await page.evaluate((i) => window.__pad.release(i), i);
-  await page.waitForTimeout(80);
+  await frames(page);
 }
 const q = (page, sel, prop) => page.evaluate(([sel, prop]) => document.getElementById('v').shadowRoot.querySelector(sel)?.[prop], [sel, prop]);
 const active = (page) => page.evaluate(() => { const a = document.getElementById('v').shadowRoot.activeElement; return a && (a.id || a.className); });
@@ -45,7 +52,7 @@ test.describe('gamepad', () => {
     expect(await q(page, '.pad-hints', 'textContent')).toBe('Hold Y to talk · A to press · X to clear · Menu to send · B to close');
     await page.evaluate(() => { document.getElementById('v').close(); window.__pad.id = 'DualSense Wireless Controller (STANDARD GAMEPAD Vendor: 054c Product: 0ce6)'; });
     await page.evaluate(() => document.getElementById('v').open());
-    await page.waitForTimeout(150);
+    await frames(page);
     expect(await q(page, '.pad-hints', 'textContent')).toBe('Hold △ to talk · ✕ to press · □ to clear · Options to send · ○ to close');
   });
 
@@ -89,13 +96,13 @@ test.describe('gamepad', () => {
     await page.evaluate(() => window.__pad.press(0));       // A held as the form opens (it opened it)
     await addForm(page);
     await page.evaluate(() => window.__pad.release(0));
-    await page.waitForTimeout(80);
+    await frames(page);
     expect(await page.evaluate(() => document.getElementById('v').isOpen)).toBe(true);
     // Nor does a B held as it opened, when it's let go.
     await page.evaluate(() => { const v = document.getElementById('v'); v.close(); window.__pad.press(1); v.open(); });
-    await page.waitForTimeout(100);
+    await frames(page);
     await page.evaluate(() => window.__pad.release(1));
-    await page.waitForTimeout(80);
+    await frames(page);
     expect(await page.evaluate(() => document.getElementById('v').isOpen)).toBe(true);
     await page.evaluate(() => { const d = document.getElementById('v').shadowRoot.querySelector('#ghf-desc'); d.value = 'misheard words'; });
     await tap(page, 2);
@@ -118,14 +125,14 @@ test.describe('gamepad', () => {
     await addForm(page);
     expect(await q(page, '.pad-hints', 'textContent')).toBe('Hold X to talk · B to press · Y to clear · + to send · A to close');
     await page.evaluate(() => window.__pad.press(1));
-    await page.waitForTimeout(80);
+    await frames(page);
     expect(await page.evaluate(() => document.getElementById('v').isOpen)).toBe(true);
     await page.evaluate(() => window.__pad.release(1));
-    await page.waitForTimeout(80);
+    await frames(page);
     expect(await page.evaluate(() => document.getElementById('v').isOpen)).toBe(false);
     // A controller without the standard layout does nothing in the form.
     await page.evaluate(() => { window.__pad.mapping = ''; document.getElementById('v').open(); });
-    await page.waitForTimeout(100);
+    await frames(page);
     await tap(page, 1);
     expect(await page.evaluate(() => document.getElementById('v').isOpen)).toBe(true);
   });
