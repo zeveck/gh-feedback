@@ -328,9 +328,73 @@ describe('gh-feedback worker', () => {
     assert.strictEqual(res.status, 400);
   });
 
-  it('rejects an oversized context', async () => {
-    const res = await worker.fetch(makeRequest('POST', '/feedback', { title: 'x', context: { a: 'v'.repeat(20000) } }), makeEnv());
-    assert.strictEqual(res.status, 400);
+  it('clips a long context instead of refusing the report', async () => {
+    const box = captureGitHub();
+    const res = await worker.fetch(makeRequest('POST', '/feedback', { title: 'x', context: { a: 'v'.repeat(20000), b: 'kept' } }), makeEnv());
+    assert.strictEqual(res.status, 201);
+    assert.ok(box.sent.body.includes('v'.repeat(1499) + '…'), 'value clipped to 1500');
+    assert.ok(!box.sent.body.includes('v'.repeat(1501)));
+    assert.ok(box.sent.body.includes('| b | kept |'), 'other rows kept');
+  });
+
+  it('drops the last rows when there are too many', async () => {
+    const box = captureGitHub();
+    const context = Object.fromEntries(Array.from({ length: 60 }, (_, i) => [`k${i}`, 'w'.repeat(400)]));
+    const res = await worker.fetch(makeRequest('POST', '/feedback', { title: 'x', context }), makeEnv());
+    assert.strictEqual(res.status, 201);
+    assert.ok(box.sent.body.includes('| k0 |'));
+    assert.ok(!box.sent.body.includes('| k39 |'), 'rows beyond the size are dropped');
+  });
+
+  it('keeps at most 40 rows, clips keys to 60, and never splits an emoji', async () => {
+    const box = captureGitHub();
+    const context = Object.fromEntries(Array.from({ length: 45 }, (_, i) => [`k${i}`, 'v']));
+    context['K'.repeat(80)] = 'long key';
+    context.emoji = 'e'.repeat(1498) + '😀tail';
+    await worker.fetch(makeRequest('POST', '/feedback', { title: 'x', context }), makeEnv());
+    const b = box.sent.body;
+    assert.ok(b.includes('| k39 |') && !b.includes('| k40 |'), '40 rows');
+    assert.ok(!b.includes('K'.repeat(60)), 'the key beyond 40 rows is gone too');
+    const box2 = captureGitHub();
+    await worker.fetch(makeRequest('POST', '/feedback', { title: 'x', context: { ['K'.repeat(80)]: 'long key', emoji: 'e'.repeat(1498) + '😀tail' } }), makeEnv());
+    const b2 = box2.sent.body;
+    assert.ok(b2.includes('K'.repeat(59) + '…') && !b2.includes('K'.repeat(60)), 'key clipped to 60');
+    assert.ok(b2.includes('e'.repeat(1498) + '…'), 'cut before the emoji, not through it');
+    assert.ok(!/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(b2), 'no lone half of a character');
+  });
+
+  it('refuses a request over 32 KB before reading it as JSON', async () => {
+    const big = await worker.fetch(makeRequest('POST', '/feedback', { title: 'x', description: 'd', pad: 'p'.repeat(40000) }), makeEnv());
+    assert.strictEqual(big.status, 413);
+    const claimed = await worker.fetch(makeRequest('POST', '/feedback', validBody(), { 'Content-Length': '999999' }), makeEnv());
+    assert.strictEqual(claimed.status, 413);
+  });
+
+  it('limits reports per address with the optional REPORTS binding', async () => {
+    captureGitHub();
+    const keys = [];
+    let left = 1;
+    const REPORTS = { limit: async ({ key }) => { keys.push(key); return { success: left-- > 0 }; } };
+    const headers = { 'CF-Connecting-IP': '203.0.113.7' };
+    const first = await worker.fetch(makeRequest('POST', '/feedback', validBody(), headers), makeEnv({ REPORTS }));
+    assert.strictEqual(first.status, 201);
+    const second = await worker.fetch(makeRequest('POST', '/feedback', validBody(), headers), makeEnv({ REPORTS }));
+    assert.strictEqual(second.status, 429);
+    assert.match((await second.json()).error, /Too many reports/);
+    assert.deepStrictEqual(keys, ['203.0.113.7', '203.0.113.7']);
+    // A limiter that throws never blocks a report.
+    const broken = { limit: async () => { throw new Error('down'); } };
+    const res = await worker.fetch(makeRequest('POST', '/feedback', validBody()), makeEnv({ REPORTS: broken }));
+    assert.strictEqual(res.status, 201);
+  });
+
+  it('says which site sent it, only when origins are named', async () => {
+    const named = captureGitHub();
+    await worker.fetch(makeRequest('POST', '/feedback', validBody()), makeEnv({ ALLOWED_ORIGINS: 'https://mysite.com' }));
+    assert.match(named.sent.body, /\*Filed from https:\/\/mysite\.com via \[gh-feedback\]/);
+    const any = captureGitHub();
+    await worker.fetch(makeRequest('POST', '/feedback', validBody()), makeEnv());
+    assert.match(any.sent.body, /\*Filed via \[gh-feedback\]/);
   });
 
   it('allows only low, medium, high and critical as severity', async () => {

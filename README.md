@@ -94,6 +94,7 @@ Open `wrangler.toml` and set these two values:
 
 - **`GITHUB_REPO`** — change to your GitHub repository. Either format works: `"acme/webapp"` or `"https://github.com/acme/webapp"`
 - **`ALLOWED_ORIGINS`** — change `"*"` to your website's URL (e.g., `"https://your-site.com"`). During development, include localhost too: `"https://your-site.com,http://localhost:3000"`. The default `*` allows any site to use your worker — restrict this before going live. Note that this check only stops other websites' pages from calling your worker in a browser: anyone can still send requests to it directly (with curl, for example), so it does not prevent spam
+- **The rate limit** (optional) — `wrangler.toml` limits each address to 5 reports a minute, with Cloudflare's rate-limit binding (`REPORTS`). It's counted per Cloudflare location, so it slows a flood rather than stopping it. Change the numbers there, or remove the `[[ratelimits]]` block for no limit (it needs Wrangler 4.36 or later: an older one leaves it out without a word). Everyone behind one shared address (a school, an office) shares the 5
 
 ### 5. Create a GitHub token
 
@@ -293,7 +294,7 @@ fb.getContext = () => ({
 });
 ```
 
-The returned object is included as a collapsible details section in the GitHub issue body, and sent as `context` in the proxy payload.
+The returned object is included as a collapsible details section in the GitHub issue body, and sent as `context` in the proxy payload. In proxy and direct modes each value is sent as text (numbers, objects and the rest turned into text), clipped to fit: each value to 1,500 characters, at most 40 rows, and 8,000 characters in all (the last rows dropped first). The bundled worker clips it the same way, refuses a request over 32 KB, and says in the issue which site sent it when `ALLOWED_ORIGINS` names sites.
 
 ## Screenshots
 

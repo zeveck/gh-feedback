@@ -455,6 +455,25 @@ function dataUrlToBlob(url) {
   return new Blob([bytes], { type });
 }
 
+/** Proxy and direct modes: clip the context to fit (each value, then the last rows), as worker.js does. */
+function fitContext(ctx) {
+  // Never cut a character in two (an emoji is two UTF-16 units).
+  const clip = (s, n) => {
+    if (s.length <= n) return s;
+    let end = n - 1;
+    if (/[\uD800-\uDBFF]/.test(s[end - 1])) end--;
+    return s.slice(0, end) + '…';
+  };
+  const text = (v) => {
+    if (typeof v === 'string') return v;
+    try { return JSON.stringify(v) ?? String(v); } catch { return String(v); } // circular, BigInt
+  };
+  const rows = Object.entries(ctx).slice(0, 40)
+    .map(([k, v]) => [clip(String(k), 60), clip(text(v), 1500)]);
+  while (rows.length && JSON.stringify(Object.fromEntries(rows)).length > 8000) rows.pop();
+  return Object.fromEntries(rows);
+}
+
 /** Normalise what getScreenshot() returned to an image Blob, or null. */
 async function toImageBlob(value) {
   const v = await value;
@@ -1271,7 +1290,10 @@ class GhFeedback extends HTMLElement {
     if (typeof this.getContext === 'function') {
       try { context = this.getContext(); } catch { /* ignore errors in user callback */ }
     }
-    if (context) payload.context = context;
+    // Clipped as the bundled Worker clips it, so a long one never makes the report too big to send.
+    if (context && typeof context === 'object') {
+      try { payload.context = fitContext(context); } catch { /* details that can't be read are left out */ }
+    }
 
     const id = this._submitId;
     const abort = this._abort = new AbortController();

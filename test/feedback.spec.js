@@ -1350,6 +1350,48 @@ test.describe('gh-feedback E2E', () => {
     expect(capturedBody.context).toEqual({ page: 'test', version: '1.0' });
   });
 
+  test('a long context is clipped before it is sent, so the report still fits', async ({ page }) => {
+    let capturedBody = null;
+    await page.route('**/feedback', async route => {
+      capturedBody = JSON.parse(route.request().postData());
+      await route.fulfill({ status: 201, contentType: 'application/json',
+        body: JSON.stringify({ issueNumber: 201, issueUrl: 'https://github.com/test/repo/issues/201' }) });
+    });
+    await page.evaluate(() => {
+      document.querySelector('gh-feedback#with-context').getContext = () =>
+        Object.fromEntries(Array.from({ length: 60 }, (_, i) => [`k${i}`, 'v'.repeat(3000)]));
+    });
+    await openAndFillTitle(page, 'with-context', 'Long context');
+    await shadowClick(page, 'gh-feedback#with-context', '.submit-btn');
+    await page.waitForFunction(() => {
+      const sr = document.querySelector('gh-feedback#with-context').shadowRoot;
+      return sr.querySelector('.success-msg')?.style.display === 'block';
+    }, { timeout: 5000 });
+    expect(capturedBody.context.k0).toHaveLength(1500);
+    expect(JSON.stringify(capturedBody.context).length).toBeLessThanOrEqual(8000);
+    expect(JSON.stringify(capturedBody).length).toBeLessThan(32768);
+  });
+
+  test('details that can\'t be turned into text never leave the form stuck', async ({ page }) => {
+    let capturedBody = null;
+    await page.route('**/feedback', async route => {
+      capturedBody = JSON.parse(route.request().postData());
+      await route.fulfill({ status: 201, contentType: 'application/json',
+        body: JSON.stringify({ issueNumber: 202, issueUrl: 'https://github.com/test/repo/issues/202' }) });
+    });
+    await page.evaluate(() => {
+      const loop = { name: 'level' }; loop.self = loop;
+      document.querySelector('gh-feedback#with-context').getContext = () => ({ loop, big: 10n, ok: 'yes' });
+    });
+    await openAndFillTitle(page, 'with-context', 'Odd context');
+    await shadowClick(page, 'gh-feedback#with-context', '.submit-btn');
+    await page.waitForFunction(() => {
+      const sr = document.querySelector('gh-feedback#with-context').shadowRoot;
+      return sr.querySelector('.success-msg')?.style.display === 'block';
+    }, { timeout: 5000 });
+    expect(capturedBody.context).toEqual({ loop: '[object Object]', big: '10', ok: 'yes' });
+  });
+
   // 56. close() public API closes an open popup
   test('close() public API closes an open popup', async ({ page }) => {
     // Open popup via public API
