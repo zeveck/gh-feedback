@@ -1,5 +1,6 @@
 import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert';
+import { generateKeyPairSync, createVerify } from 'node:crypto';
 import worker, { Shots } from '../worker/worker.js';
 
 // --- helpers ---
@@ -559,5 +560,111 @@ describe('gh-feedback worker', () => {
     assert.strictEqual(url, 'https://api.github.com/repos/owner/repo/issues');
     // Neither set: misconfigured.
     assert.strictEqual((await worker.fetch(makeRequest('POST', '/feedback', validBody()), makeEnv({ GITHUB_REPO: undefined }))).status, 500);
+  });
+
+  // Signing in as a GitHub App
+  describe('as a GitHub App', () => {
+    const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048,
+      privateKeyEncoding: { type: 'pkcs1', format: 'pem' }, publicKeyEncoding: { type: 'spki', format: 'pem' } });
+    function fakeGitHub({ installed = true, isPrivate = false, labelsAtCreate = true } = {}) {
+      const calls = [];
+      globalThis.fetch = async (url, init = {}) => {
+        const u = new URL(url), auth = init.headers?.Authorization || '';
+        calls.push({ method: init.method || 'GET', path: u.pathname, auth, body: init.body ? JSON.parse(init.body) : null });
+        const j = (status, body) => new Response(JSON.stringify(body), { status });
+        if (u.pathname.endsWith('/installation')) {
+          // The app's JWT: signed with its key, for its ID, short-lived.
+          const [h, c, sig] = auth.replace('Bearer ', '').split('.');
+          const ok = createVerify('RSA-SHA256').update(`${h}.${c}`).verify(publicKey, Buffer.from(sig, 'base64url'));
+          const claims = JSON.parse(Buffer.from(c, 'base64url'));
+          if (!ok || claims.iss !== '123' || claims.exp - claims.iat > 660) return j(401, {});
+          return installed ? j(200, { id: 77 }) : j(404, {});
+        }
+        if (u.pathname === '/app/installations/77/access_tokens') return j(201, { token: 'ghs_INSTALL', expires_at: new Date(Date.now() + 3600e3).toISOString(), repositories: [{ private: isPrivate }] });
+        if (u.pathname.endsWith('/issues')) {
+          const b = JSON.parse(init.body);
+          return j(201, { number: 9, html_url: 'https://github.com/zeveck/frog/issues/9', labels: labelsAtCreate ? b.labels.map(name => ({ name })) : [] });
+        }
+        if (u.pathname.endsWith('/labels')) return j(200, []);
+        return j(404, {});
+      };
+      return calls;
+    }
+    const appEnv = (extra = {}) => makeEnv({ GITHUB_TOKEN: undefined, GITHUB_APP_ID: '123', GITHUB_APP_KEY: privateKey, ALLOWED_LABELS: 'player-report', ...extra });
+
+    it('signs in with its key, files with a token for that one repo, and reuses it', async () => {
+      const calls = fakeGitHub();
+      const env = appEnv({ GITHUB_REPO: undefined, ALLOWED_REPOS: 'zeveck/frog-app-1' });
+      const res = await worker.fetch(makeRequest('POST', '/feedback', validBody({ repo: 'zeveck/frog-app-1', labels: ['player-report'] })), env);
+      assert.strictEqual(res.status, 201);
+      assert.deepStrictEqual(await res.json(), { issueNumber: 9, issueUrl: 'https://github.com/zeveck/frog/issues/9' });
+      const tokenCall = calls.find(c => c.path.endsWith('/access_tokens'));
+      assert.deepStrictEqual(tokenCall.body, { repositories: ['frog-app-1'], permissions: { issues: 'write', metadata: 'read' } });
+      const issue = calls.find(c => c.path === '/repos/zeveck/frog-app-1/issues');
+      assert.strictEqual(issue.auth, 'Bearer ghs_INSTALL');
+      assert.deepStrictEqual(issue.body.labels, ['bug', 'player-report']);
+      assert.ok(!calls.some(c => c.path.endsWith('/labels')), 'labels set at creation: nothing more');
+      // A second report for the same repo reuses the token.
+      const before = calls.length;
+      await worker.fetch(makeRequest('POST', '/feedback', validBody({ repo: 'zeveck/frog-app-1' })), env);
+      assert.ok(!calls.slice(before).some(c => c.path.endsWith('/installation')), 'token kept');
+    });
+
+    it('takes a PKCS#8 key or a base64 one too', async () => {
+      const { privateKey: k8, publicKey: pub8 } = generateKeyPairSync('rsa', { modulusLength: 2048,
+        privateKeyEncoding: { type: 'pkcs8', format: 'pem' }, publicKeyEncoding: { type: 'spki', format: 'pem' } });
+      for (const key of [k8, Buffer.from(privateKey).toString('base64')]) {
+        let jwt;
+        globalThis.fetch = async (url, init = {}) => {
+          if (String(url).endsWith('/installation')) { jwt = init.headers.Authorization.replace('Bearer ', ''); return new Response('{}', { status: 404 }); }
+          return new Response('{}', { status: 500 });
+        };
+        const res = await worker.fetch(makeRequest('POST', '/feedback', validBody()), appEnv({ GITHUB_APP_KEY: key, GITHUB_REPO: `o/r${Math.random()}`.replace('.', '') }));
+        assert.strictEqual(res.status, 404);
+        const [h, c, sig] = jwt.split('.');
+        const pub = key === k8 ? pub8 : publicKey;
+        assert.ok(createVerify('RSA-SHA256').update(`${h}.${c}`).verify(pub, Buffer.from(sig, 'base64url')));
+      }
+    });
+
+    it('says plainly when the app isn\'t installed on the repo', async () => {
+      fakeGitHub({ installed: false });
+      const res = await worker.fetch(makeRequest('POST', '/feedback', validBody()), appEnv({ GITHUB_REPO: 'zeveck/not-installed' }));
+      assert.strictEqual(res.status, 404);
+      assert.match((await res.json()).error, /isn't installed on this repository/);
+    });
+
+    it('adds labels after, when GitHub dropped them; and a private repo\'s issue isn\'t linked', async () => {
+      const calls = fakeGitHub({ labelsAtCreate: false, isPrivate: true });
+      const res = await worker.fetch(makeRequest('POST', '/feedback', validBody({ labels: ['player-report'] })), appEnv({ GITHUB_REPO: 'zeveck/secret-game' }));
+      assert.strictEqual(res.status, 201);
+      assert.strictEqual((await res.json()).private, true);
+      const add = calls.find(c => c.path === '/repos/zeveck/secret-game/issues/9/labels');
+      assert.deepStrictEqual(add.body, { labels: ['bug', 'player-report'] });
+    });
+
+    it('as an app, only the type\'s label and ALLOWED_LABELS, never labels a stranger makes up', async () => {
+      const calls = fakeGitHub();
+      await worker.fetch(makeRequest('POST', '/feedback', validBody({ labels: ['player-report', 'spam-1', 'spam-2'] })),
+        appEnv({ GITHUB_REPO: 'zeveck/label-test', ALLOWED_LABELS: 'player-report' }));
+      assert.deepStrictEqual(calls.find(c => c.path.endsWith('/issues')).body.labels, ['bug', 'player-report']);
+    });
+
+    it('drops a cached token GitHub refuses, so the next report gets a fresh one', async () => {
+      let refuse = true, tokens = 0;
+      globalThis.fetch = async (url, init = {}) => {
+        const u = new URL(url);
+        const j = (status, body) => new Response(JSON.stringify(body), { status });
+        if (u.pathname.endsWith('/installation')) return j(200, { id: 77 });
+        if (u.pathname.endsWith('/access_tokens')) { tokens++; return j(201, { token: `ghs_${tokens}`, expires_at: new Date(Date.now() + 3600e3).toISOString(), repositories: [{}] }); }
+        if (u.pathname.endsWith('/issues')) return refuse ? j(401, {}) : j(201, { number: 1, html_url: 'x', labels: [{ name: 'bug' }] });
+        return j(404, {});
+      };
+      const env = appEnv({ GITHUB_REPO: 'zeveck/reinstalled' });
+      assert.strictEqual((await worker.fetch(makeRequest('POST', '/feedback', validBody()), env)).status, 401);
+      refuse = false;
+      assert.strictEqual((await worker.fetch(makeRequest('POST', '/feedback', validBody()), env)).status, 201);
+      assert.strictEqual(tokens, 2, 'a new token after the refusal');
+    });
   });
 });

@@ -119,6 +119,19 @@ npx wrangler secret put GITHUB_TOKEN
 # Paste the token when prompted
 ```
 
+
+**Or sign in as a GitHub App** (it can reach private repos too, can do nothing but what you give it, and reports show as *your app's name [bot]*):
+
+1. Create an app at [github.com/settings/apps/new](https://github.com/settings/apps/new): a name, a homepage, untick **Webhook: Active**, and under **Repository permissions** set **Issues** to **Read and write** (Metadata stays read-only). Only on this account.
+2. On its page, note the **App ID**, and **Generate a private key** (a `.pem` file downloads).
+3. **Install App**, on the repos the worker files in (or all).
+4. In the worker: `GITHUB_APP_ID` as a var (or secret), and the key as a secret, as GitHub gave it:
+
+```bash
+npx wrangler secret put GITHUB_APP_KEY < your-app.private-key.pem
+```
+
+The worker then gets a short-lived token for each repo it files in (only Issues, only that repo), adds the labels itself (only the type's label, the priority labels, and those in `ALLOWED_LABELS`, comma-separated, since an app can create new ones), and tells the form when the repo is private, so the reporter isn't sent a link they can't open. An app made on a personal account can only be installed on that account's repos.
 ### 6. Deploy
 
 ```bash
@@ -187,7 +200,7 @@ The component POSTs JSON to any URL. The `worker/` template is for Cloudflare Wo
 ```
 POST { title, type, severity?, description, labels?, repo?, context? }
 (with send-screenshot: a form, that JSON as `report` and the picture as the file `screenshot`)
-→ 201 { issueNumber, issueUrl }
+→ 201 { issueNumber, issueUrl, private? }  (private: true → the form thanks the reporter without a link)
 → 4xx/5xx { error: "message" }
 ```
 

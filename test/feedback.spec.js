@@ -1392,6 +1392,16 @@ test.describe('gh-feedback E2E', () => {
     expect(capturedBody.context).toEqual({ loop: '[object Object]', big: '10', ok: 'yes' });
   });
 
+  test('a report filed in a private repo thanks the reporter, with no link they couldn\'t open', async ({ page }) => {
+    await page.route('**/feedback', route => route.fulfill({ status: 201, contentType: 'application/json',
+      body: JSON.stringify({ issueNumber: 12, issueUrl: 'https://github.com/test/secret/issues/12', private: true }) }));
+    await openAndFillTitle(page, 'with-context', 'Private');
+    await shadowClick(page, 'gh-feedback#with-context', '.submit-btn');
+    await page.waitForFunction(() => document.querySelector('gh-feedback#with-context').shadowRoot.querySelector('.success-msg')?.style.display === 'block');
+    const text = await page.evaluate(() => document.querySelector('gh-feedback#with-context').shadowRoot.querySelector('.success-text').innerHTML);
+    expect(text).toBe('Thanks, it\'s been sent.');
+  });
+
   // 56. close() public API closes an open popup
   test('close() public API closes an open popup', async ({ page }) => {
     // Open popup via public API
