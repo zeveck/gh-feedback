@@ -40,7 +40,6 @@ A hosted copy is also available as a convenience:
 | `endpoint` | `string` | — | URL of the proxy endpoint (recommended). Component POSTs JSON here. |
 | `send-screenshot` | boolean | — | Proxy mode: send the page's screenshot (see [Screenshots](#screenshots)) with the report, as a form, for a backend that keeps it, such as the bundled worker with its `SHOTS` storage. |
 | `voice` | boolean | — | A **Speak** button by the description: the reporter talks, and what they say is typed in (see [Speaking the report](#speaking-the-report)). Only where the browser can turn speech into text. |
-| `voice-server` | boolean, or `always` | — | Proxy mode: where the browser can't turn speech into text (Firefox, Electron, Brave), record what's said and send it to the backend's `/transcribe` (the bundled worker does it with Workers AI). `always`: use the backend even where the browser could. |
 | `voice-lang` | `string` | the page's `lang` | The language to listen for, such as `en-GB`. |
 | `gamepad` | boolean | — | The form works with only a controller while it's open (see [With a controller](#with-a-controller)). |
 | `mode` | `string` | auto | `link`, `proxy` or `direct`. If unset: `endpoint` → proxy, `token` → direct, neither → link. |
@@ -98,6 +97,7 @@ npm init -y
 Open `wrangler.toml` and set these two values:
 
 - **`GITHUB_REPO`** — change to your GitHub repository. Either format works: `"acme/webapp"` or `"https://github.com/acme/webapp"`
+- **One worker for several sites?** Instead of `GITHUB_REPO`, set `ALLOWED_REPOS` to the repos it may file in (`"acme/webapp,acme/docs"`). Each page's `repo` attribute then says where its reports go, and any other repo is refused.
 - **`ALLOWED_ORIGINS`** — change `"*"` to your website's URL (e.g., `"https://your-site.com"`). During development, include localhost too: `"https://your-site.com,http://localhost:3000"`. The default `*` allows any site to use your worker — restrict this before going live. Note that this check only stops other websites' pages from calling your worker in a browser: anyone can still send requests to it directly (with curl, for example), so it does not prevent spam
 - **The rate limit** (optional) — `wrangler.toml` limits each address to 5 reports a minute, with Cloudflare's rate-limit binding (`REPORTS`). It's counted per Cloudflare location, so it slows a flood rather than stopping it. Change the numbers there, or remove the `[[ratelimits]]` block for no limit (it needs Wrangler 4.36 or later: an older one leaves it out without a word). Everyone behind one shared address (a school, an office) shares the 5
 
@@ -324,11 +324,10 @@ fb.getScreenshot = () => new Promise(resolve => canvas.toBlob(resolve, 'image/pn
 
 With the `voice` attribute, the form has a **Speak** button above the description. The reporter presses it and talks; the words appear in the description as they're heard (added after anything already there), and an empty title follows the first sentence until they type one. Press **Stop** (or send, or close the form) to stop listening.
 
-- It uses the browser's own speech-to-text (the Web Speech API): Chrome, Edge and Safari have it; Firefox doesn't, and there the button isn't shown unless `voice-server` is set (below). Electron apps have the API but can't use it (Chrome's service needs Google's keys): use `voice-server="always"` there, or leave `voice` off.
+- It uses the browser's own speech-to-text (the Web Speech API): Chrome, Edge and Safari have it; Firefox doesn't, and there the button isn't shown. Electron apps have the API but can't use it (Chrome's service needs Google's keys), so leave `voice` off there.
 - Chrome sends the audio to Google to turn it into text, and Safari to Apple (or does it on the device); the form says so beside the button.
 - The browser asks for the microphone the first time, per site. If it's refused, the form says how to allow it.
-- **Where the browser can't** (Firefox, Electron, and browsers like Brave whose speech service never answers), add `voice-server` in proxy mode: Speak records instead (at most a minute), and Stop sends the recording to `transcribe` beside the endpoint (`https://…/transcribe?lang=en`, the audio as the body, with its type). The form says what's said is sent to the site. A browser whose own service fails switches to this for the rest of the visit. `voice-server="always"` uses it everywhere, for one experience (Electron apps want this).
-- The bundled worker answers `/transcribe` when it has an `ai` binding (Workers AI, in `wrangler.toml`): Whisper writes it down, with a `VOICE` limit of 10 recordings a minute per address, 1 MB a recording, and (with `SHOTS`) 300 recordings a day in all (`VOICE_PER_DAY` changes it). Cloudflare's free daily allowance covers about 200 minutes of speech (10,000 neurons): past it, a free account's speaking stops until the next day and the form says to type instead; a paid account is billed (about a twentieth of a cent a minute of speech: pennies a day), and the daily total keeps even deliberate abuse to a few dollars a day at worst. Anyone can send recordings with a program, so keep both limits. Any backend can answer it: take the audio (`audio/webm`, `audio/ogg`, `audio/mp4` or `audio/wav`) and return `{ "text": "…" }`.
+- A browser that has the API but no service behind it (Brave, say) fails every time: after the first failure the button goes, for that visit.
 - From your own code (a controller's button, say): `startVoice()` and `stopVoice()` (each returns nothing useful to wait for; `startVoice()` returns `false` if it can't start), `isListening`, `canSpeak`, and the `gh-feedback:voice` event, `{ listening }`, each time it starts or stops.
 
 ## With a controller

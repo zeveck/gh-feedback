@@ -541,61 +541,23 @@ describe('gh-feedback worker', () => {
     assert.ok(!box.sent.body.includes('![Screenshot]'));
   });
 
-  // Speaking where the browser can't (voice-server): /transcribe with Workers AI
-  function fakeAI(reply = { text: ' I fell through the floor. ' }) {
-    const calls = [];
-    return { calls, run: async (model, input) => {
-      calls.push({ model, input, bytes: input.audio?.body ? Buffer.from(await new Response(input.audio.body).arrayBuffer()) : null });
-      if (reply instanceof Error) throw reply;
-      return reply;
-    } };
-  }
-  const audioReq = (bytes, type = 'audio/webm', query = '?lang=en-GB', headers = {}) =>
-    new Request(`https://proxy.example.com/transcribe${query}`, { method: 'POST', body: bytes,
-      headers: { 'Content-Type': type, Origin: 'https://mysite.com', ...headers } });
-
-  it('turns a recording into text with Whisper, passing the bytes as they are', async () => {
-    const AI = fakeAI();
-    const res = await worker.fetch(audioReq(Buffer.from('webm-bytes'), 'audio/webm;codecs=opus'), makeEnv({ AI, ALLOWED_ORIGINS: 'https://mysite.com' }));
-    assert.strictEqual(res.status, 200);
-    assert.deepStrictEqual(await res.json(), { text: 'I fell through the floor.' });
-    assert.strictEqual(AI.calls[0].model, '@cf/openai/whisper-large-v3-turbo');
-    assert.strictEqual(AI.calls[0].input.audio.contentType, 'audio/webm');
-    assert.strictEqual(AI.calls[0].input.language, 'en');
-    assert.deepStrictEqual(AI.calls[0].bytes, Buffer.from('webm-bytes'));
-    assert.strictEqual(res.headers.get('Access-Control-Allow-Origin'), 'https://mysite.com');
-  });
-
-  it('transcribe: only with AI, only from allowed sites, only audio, only so long, and limited', async () => {
-    const env = makeEnv({ AI: fakeAI(), ALLOWED_ORIGINS: 'https://mysite.com' });
-    assert.strictEqual((await worker.fetch(audioReq(Buffer.from('x')), makeEnv())).status, 404);
-    assert.strictEqual((await worker.fetch(audioReq(Buffer.from('x'), 'audio/webm', '', { Origin: 'https://evil.example' }), env)).status, 403);
-    assert.strictEqual((await worker.fetch(audioReq(Buffer.from('x'), 'text/html'), env)).status, 415);
-    assert.strictEqual((await worker.fetch(audioReq(Buffer.alloc(2_000_001)), env)).status, 413);
-    let left = 1;
-    const VOICE = { limit: async () => ({ success: left-- > 0 }) };
-    assert.strictEqual((await worker.fetch(audioReq(Buffer.from('x')), { ...env, VOICE })).status, 200);
-    assert.strictEqual((await worker.fetch(audioReq(Buffer.from('x')), { ...env, VOICE })).status, 429);
-    // Past the daily allowance (or any failure): said plainly.
-    const down = await worker.fetch(audioReq(Buffer.from('x')), makeEnv({ AI: fakeAI(new Error('4006: daily free allocation')) }));
-    assert.strictEqual(down.status, 503);
-    assert.match((await down.json()).error, /type it instead/);
-    // A preflight is answered, so a browser may send audio.
-    const pre = await worker.fetch(new Request('https://proxy.example.com/transcribe', { method: 'OPTIONS', headers: { Origin: 'https://mysite.com' } }), env);
-    assert.strictEqual(pre.status, 204);
-    assert.match(pre.headers.get('Access-Control-Allow-Headers'), /Content-Type/);
-  });
-
-  it('transcribe: a daily total, kept in SHOTS, stops it for the day', async () => {
-    const SHOTS = shotsBinding();
-    const env = makeEnv({ AI: fakeAI(), SHOTS, VOICE_PER_DAY: '2', ALLOWED_ORIGINS: 'https://mysite.com' });
-    assert.strictEqual((await worker.fetch(audioReq(Buffer.from('a')), env)).status, 200);
-    assert.strictEqual((await worker.fetch(audioReq(Buffer.from('b')), env)).status, 200);
-    const third = await worker.fetch(audioReq(Buffer.from('c')), env);
-    assert.strictEqual(third.status, 503);
-    assert.match((await third.json()).error, /used a lot today/);
-    assert.strictEqual(env.AI.calls.length, 2, 'Whisper not asked past the total');
-    assert.ok([...SHOTS.objects.keys()].some((k) => /^voice-\d{4}-\d{2}-\d{2}$/.test(k)), 'one count a day');
-    assert.strictEqual((await worker.fetch(audioReq(Buffer.alloc(1_000_001)), env)).status, 413, '1 MB a recording');
+  // One worker for several repos (ALLOWED_REPOS)
+  it('with ALLOWED_REPOS, files in the repo the report names, only if listed', async () => {
+    const env = makeEnv({ GITHUB_REPO: undefined, ALLOWED_REPOS: 'zeveck/frog, Other-Org/Pigeon' });
+    let url;
+    globalThis.fetch = async (u) => { url = u; return new Response(JSON.stringify({ number: 3, html_url: 'https://github.com/zeveck/frog/issues/3' }), { status: 201 }); };
+    const ok = await worker.fetch(makeRequest('POST', '/feedback', validBody({ repo: 'zeveck/frog' })), env);
+    assert.strictEqual(ok.status, 201);
+    assert.strictEqual(url, 'https://api.github.com/repos/zeveck/frog/issues');
+    assert.strictEqual((await worker.fetch(makeRequest('POST', '/feedback', validBody({ repo: 'https://github.com/other-org/pigeon/' })), env)).status, 201, 'any case, a URL form');
+    for (const repo of ['zeveck/gamegen', 'zeveck-evil/frog', 'zeveck/frog2', 'zeveck', 'zeveck/frog/issues', 'zeveck/..', '', 'zeveck/a b', undefined, 42]) {
+      const res = await worker.fetch(makeRequest('POST', '/feedback', validBody({ repo })), env);
+      assert.strictEqual(res.status, 403, String(repo));
+    }
+    // GITHUB_REPO alone still files only there, whatever the report says.
+    await worker.fetch(makeRequest('POST', '/feedback', validBody({ repo: 'someone/else' })), makeEnv({ GITHUB_REPO: 'owner/repo' }));
+    assert.strictEqual(url, 'https://api.github.com/repos/owner/repo/issues');
+    // Neither set: misconfigured.
+    assert.strictEqual((await worker.fetch(makeRequest('POST', '/feedback', validBody()), makeEnv({ GITHUB_REPO: undefined }))).status, 500);
   });
 });
