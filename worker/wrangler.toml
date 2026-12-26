@@ -3,6 +3,9 @@ main = "worker.js"
 compatibility_date = "2025-01-01"
 
 [vars]
+# Signing in as a GitHub App instead of with GITHUB_TOKEN: its App ID here, and its
+# private key as the secret GITHUB_APP_KEY (README, "Or sign in as a GitHub App").
+# GITHUB_APP_ID = "123456"
 GITHUB_REPO = "owner/repo"
 # Or one worker for several repos: remove GITHUB_REPO and list them; each
 # report names its repo, and only these are accepted.
