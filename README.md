@@ -151,6 +151,16 @@ Add the component to your HTML with the worker URL as the endpoint:
 
 ### 8. Verify
 
+First ask the worker whether it could file a report. This files nothing:
+
+```bash
+curl -X POST https://gh-feedback-proxy.your-account.workers.dev/feedback \
+  -H "Content-Type: application/json" \
+  -d '{"check": true}'
+```
+
+`{"ready": true}` means it's set up. Otherwise `ready` is false, with a `reason` (`not_installed`, `key_refused`, `no_permission`, `not_found`, `issues_off`, `archived` or `github`), an `error` in words and, when a GitHub App needs installing, an `install` link. With `ALLOWED_REPOS`, add `"repo": "owner/name"`. With `GITHUB_TOKEN`, it can't tell whether the token may write issues, so also send a real one:
+
 ```bash
 curl -X POST https://gh-feedback-proxy.your-account.workers.dev/feedback \
   -H "Content-Type: application/json" \
