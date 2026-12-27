@@ -79,6 +79,40 @@ test.describe('voice', () => {
     expect(await page.evaluate(() => window.__recs[0].state)).toBe('aborted');
   });
 
+  test('an empty title comes from the description on Send, typed or spoken; both empty is refused', async ({ page }) => {
+    const sent = [];
+    await page.route('**/feedback', async (route) => {
+      sent.push(JSON.parse(route.request().postData()).title);
+      await route.fulfill({ status: 201, contentType: 'application/json', body: JSON.stringify({ issueNumber: 3, issueUrl: 'https://github.com/test/repo/issues/3' }) });
+    });
+    await addForm(page);
+    await click(page, '.submit-btn');
+    expect(await q(page, '.error-msg', 'textContent')).toContain('Title is required');
+    expect(sent).toEqual([]);
+    const send = async (desc, title = '') => {
+      await page.evaluate(([desc, title]) => {
+        const v = document.getElementById('v'); v.close(); v.open();
+        v.shadowRoot.querySelector('#ghf-title').value = title;
+        v.shadowRoot.querySelector('#ghf-desc').value = desc;
+      }, [desc, title]);
+      const n = sent.length;
+      await click(page, '.submit-btn');
+      await expect.poll(() => sent.length).toBe(n + 1);
+      await page.waitForFunction(() => document.getElementById('v').shadowRoot.querySelector('.success-msg')?.style.display === 'block');
+      return sent[n];
+    };
+    expect(await send('The door is stuck. I tried twice.')).toBe('The door is stuck');
+    expect(await send('Stuck door\nIt never opens for me at all on level two')).toBe('Stuck door');
+    expect(await send('so I was on level two and the frog went through the floor')).toBe('so I was on level two and the…');
+    expect(await send('one two three four five six seven eight')).toBe('one two three four five six seven eight');
+    expect(await send('Something else.', 'My title')).toBe('My title');
+    expect(await send('1. Open the door\n2. Fall through')).toBe('Open the door');
+    expect(await send('... it broke')).toBe('it broke');
+    expect(await send('"Play" does nothing')).toBe('"Play" does nothing');
+    const long = await send('x'.repeat(60) + ' ' + 'y'.repeat(60) + '.');
+    expect(long).toBe('x'.repeat(60) + '…');
+  });
+
   test('closing stops listening, and nothing heard later lands in the form', async ({ page }) => {
     await addForm(page);
     const events = [];

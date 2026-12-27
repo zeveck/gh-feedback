@@ -92,6 +92,21 @@ test.describe('gamepad', () => {
     expect(await page.evaluate(() => document.getElementById('v').shadowRoot.querySelector('.type-pill.active').dataset.type)).toBe('feature');
   });
 
+  test('X clears the title made from the words too, never a typed one', async ({ page }) => {
+    await addForm(page);
+    const say = (t) => page.evaluate((t) => { const v = document.getElementById('v'); v.startVoice(); const r = [{ transcript: t }]; r.isFinal = true; window.__rec.onresult({ results: [r] }); v.stopVoice(); }, t);
+    const idle = () => page.waitForFunction(() => !document.getElementById('v').isListening);
+    await say('testing one two'); await idle();
+    expect(await q(page, '#ghf-title', 'value')).toBe('testing one two');
+    await tap(page, 2);
+    expect(await q(page, '#ghf-title', 'value')).toBe('');
+    await say('the boss never dies'); await idle();
+    expect(await q(page, '#ghf-title', 'value')).toBe('the boss never dies');
+    await page.evaluate(() => { document.getElementById('v').shadowRoot.querySelector('#ghf-title').value = 'Mine'; });
+    await tap(page, 2);
+    expect(await q(page, '#ghf-title', 'value')).toBe('Mine');
+  });
+
   test('X clears the description, B closes, and the press that opened it does nothing', async ({ page }) => {
     await page.evaluate(() => window.__pad.press(0));       // A held as the form opens (it opened it)
     await addForm(page);
