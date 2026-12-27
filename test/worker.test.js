@@ -652,6 +652,9 @@ describe('gh-feedback worker', () => {
         assert.deepStrictEqual([status, body.ready, body.reason], [200, false, reason]);
         assert.ok(!calls.some(c => c.path.endsWith('/issues')), 'filed nothing');
       }
+      const at = globalThis.fetch;     // suspended on GitHub, to stop spam say
+      globalThis.fetch = async (url, init) => (String(url).endsWith('/installation') ? new Response(JSON.stringify({ id: 77, suspended_at: '2026-01-01T00:00:00Z' })) : at(url, init));
+      assert.strictEqual((await ask(env))[1].reason, 'suspended');
       github();
       assert.strictEqual((await ask(appEnv({ GITHUB_REPO: undefined, ALLOWED_REPOS: 'zeveck/other' })))[0], 403);
       assert.deepStrictEqual(await ask(makeEnv({ GITHUB_REPO: 'zeveck/check-me' })), [200, { ready: true }]);   // with GITHUB_TOKEN

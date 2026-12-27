@@ -159,7 +159,7 @@ curl -X POST https://gh-feedback-proxy.your-account.workers.dev/feedback \
   -d '{"check": true}'
 ```
 
-`{"ready": true}` means it's set up. Otherwise `ready` is false, with a `reason` (`not_installed`, `key_refused`, `no_permission`, `not_found`, `issues_off`, `archived` or `github`), an `error` in words and, when a GitHub App needs installing, an `install` link. With `ALLOWED_REPOS`, add `"repo": "owner/name"`. With `GITHUB_TOKEN`, it can't tell whether the token may write issues, so also send a real one:
+`{"ready": true}` means it's set up. Otherwise `ready` is false, with a `reason` (`not_installed`, `suspended`, `key_refused`, `no_permission`, `not_found`, `issues_off`, `archived` or `github`), an `error` in words and, when a GitHub App needs installing, an `install` link. With `ALLOWED_REPOS`, add `"repo": "owner/name"`. With `GITHUB_TOKEN`, it can't tell whether the token may write issues, so also send a real one:
 
 ```bash
 curl -X POST https://gh-feedback-proxy.your-account.workers.dev/feedback \

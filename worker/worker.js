@@ -115,7 +115,8 @@ async function appToken(env, repo) {
   if (inst.status === 404) return { error: 'The reporting app isn\'t installed on this repository', status: 404 };
   if (inst.status === 401) return { error: 'The reporting app\'s key was refused', status: 401 };
   if (!inst.ok) return { error: 'GitHub API error', status: 502 };
-  const { id } = await inst.json();
+  const { id, suspended_at } = await inst.json();
+  if (suspended_at) return { error: 'The reporting app is suspended', status: 403, suspended: true };
   const res = await fetch(`https://api.github.com/app/installations/${id}/access_tokens`, { method: 'POST', headers,
     body: JSON.stringify({ repositories: [repo.split('/')[1]], permissions: { issues: 'write', metadata: 'read' } }) });
   if (!res.ok) return { error: res.status === 422 ? 'The reporting app needs the Issues permission' : 'GitHub API error', status: res.status === 422 ? 403 : 502 };
@@ -142,6 +143,7 @@ async function checkRepo(env, repo) {
       const app = res.ok ? await res.json() : {};
       return no('not_installed', got.error, { ...(app.slug && { app: app.slug, install: `https://github.com/apps/${app.slug}/installations/new` }), ...(app.owner?.login && { owner: app.owner.login }) });
     }
+    if (got.suspended) return no('suspended', got.error);
     if (got.error) return no({ 401: 'key_refused', 403: 'no_permission' }[got.status] || 'github', got.error);
     token = got.token;
   }
