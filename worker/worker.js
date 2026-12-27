@@ -156,9 +156,9 @@ function fitContext(ctx) {
   return rows;
 }
 
-/** Stop "@name" from pinging a GitHub user (a zero-width space after the @). */
+/** Stop "@name" from pinging a GitHub user (a zero-width space after the @); a screen's "@2x" stays. */
 function noMentions(s) {
-  return String(s).replace(/(^|[^\w])@(?=\w)/g, '$1@\u200B');
+  return String(s).replace(/(^|[^\w])@(?=\w)(?!\d+(?:\.\d+)?x\b)/g, '$1@\u200B');
 }
 
 /** Make a value safe inside one cell of a Markdown table. */

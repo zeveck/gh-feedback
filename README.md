@@ -335,7 +335,7 @@ fb.getScreenshot = () => new Promise(resolve => canvas.toBlob(resolve, 'image/pn
 
 ## Speaking the report
 
-With the `voice` attribute, the form has a **Speak** button above the description. The reporter presses it and talks; the words appear in the description as they're heard (added after anything already there), and an empty title follows the first sentence until they type one. Press **Stop** (or send, or close the form) to stop listening.
+With the `voice` attribute, the form has a **Speak** button above the description. The reporter presses it and talks; the words appear in the description as they're heard (added after anything already there), and an empty title follows the first sentence (or, as speech often has no full stops, about the first eight words) until they type one. A title still empty on Send is made from the description the same way, typed or spoken; only when both are empty does the form ask for one. Press **Stop** (or send, or close the form) to stop listening.
 
 - It uses the browser's own speech-to-text (the Web Speech API): Chrome, Edge and Safari have it; Firefox doesn't, and there the button isn't shown. Electron apps have the API but can't use it (Chrome's service needs Google's keys), so leave `voice` off there.
 - Chrome sends the audio to Google to turn it into text, and Safari to Apple (or does it on the device); the form says so beside the button.
