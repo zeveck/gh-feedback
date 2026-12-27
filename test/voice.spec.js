@@ -106,6 +106,8 @@ test.describe('voice', () => {
     expect(await send('so I was on level two and the frog went through the floor')).toBe('so I was on level two and the…');
     expect(await send('one two three four five six seven eight')).toBe('one two three four five six seven eight');
     expect(await send('Something else.', 'My title')).toBe('My title');
+    expect(await send('1. Open the door\n2. Fall through')).toBe('Open the door');
+    expect(await send('... it broke')).toBe('it broke');
     const long = await send('x'.repeat(60) + ' ' + 'y'.repeat(60) + '.');
     expect(long).toBe('x'.repeat(60) + '…');
   });

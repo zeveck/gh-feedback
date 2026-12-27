@@ -572,7 +572,10 @@ const shadowFieldsDisabled = (el) => el.shadowRoot?.querySelector('#ghf-desc')?.
  * at a word to fit. Speech has no full stops: then, about the first eight words.
  */
 function titleFromText(text, max = 80, words = 8) {
-  let first = text.trim().split(/\s*[\r\n]|(?<=[.!?])\s+/)[0];
+  // Its first line, without a list's number or dash; then up to its first full stop.
+  // (No lookbehind: Safari before 16.4 can't read a file with one.)
+  const line = text.replace(/^(?:\d+[.)]\s+|[^\p{L}\p{N}]+)+/u, '').split(/[\r\n]/)[0].trim();
+  let first = (line.match(/^.*?[.!?]+(?=\s|$)/) || [line])[0];
   const all = first.split(/\s+/);
   const more = !/[.!?]$/.test(first) && all.length > words;
   first = (more ? all.slice(0, words).join(' ') : first).replace(/[.!?]+$/, '');
@@ -581,9 +584,9 @@ function titleFromText(text, max = 80, words = 8) {
   return (cut.includes(' ') ? cut.slice(0, cut.lastIndexOf(' ')) : cut) + '…';
 }
 
-/** Stop "@name" from pinging a GitHub user (a zero-width space after the @); a screen's "@2x" stays. */
+/** Stop "@name" from pinging a GitHub user (a zero-width space after the @). */
 function noMentions(s) {
-  return String(s).replace(/(^|[^\w])@(?=\w)(?!\d+(?:\.\d+)?x\b)/g, '$1@\u200B');
+  return String(s).replace(/(^|[^\w])@(?=\w)/g, '$1@\u200B');
 }
 
 /** Make a value safe inside one cell of a Markdown table. */
@@ -835,7 +838,7 @@ class GhFeedback extends HTMLElement {
     rec.lang = this.getAttribute('voice-lang') || document.documentElement.lang || navigator.language || 'en-US';
     const before = desc.value.replace(/\s+$/, '');
     const title = this.shadowRoot.querySelector('#ghf-title');
-    let lastSet = desc.value, heard = '', autoTitle = title && !title.value.trim() ? '' : null;
+    let lastSet = desc.value, heard = '', autoTitle = title && (!title.value.trim() || title.value === this._autoTitle) ? title.value : null;
     rec.onresult = (e) => {
       if (this._rec !== rec) return;
       let text = '';
@@ -847,7 +850,7 @@ class GhFeedback extends HTMLElement {
       lastSet = desc.value;
       desc.dispatchEvent(new Event('input'));
       // An empty title follows the first sentence, until the reporter types one.
-      if (title && autoTitle !== null && title.value === autoTitle && heard) title.value = autoTitle = titleFromText(heard);
+      if (title && autoTitle !== null && title.value === autoTitle && heard) title.value = autoTitle = this._autoTitle = titleFromText(desc.value);
     };
     rec.onerror = (e) => {
       if (this._rec !== rec) return;
@@ -1391,6 +1394,9 @@ class GhFeedback extends HTMLElement {
       else if (desc && !desc.disabled) {
         desc.value = '';
         desc.dispatchEvent(new Event('input'));
+        // A title made from those words goes too; one the reporter typed stays.
+        const title = shadow.querySelector('#ghf-title');
+        if (title && title.value === this._autoTitle) title.value = '';
       }
     }
     if (pressed(PAD.A)) {

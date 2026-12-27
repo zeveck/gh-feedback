@@ -429,14 +429,12 @@ describe('gh-feedback worker', () => {
   it('escapes context values for the table and neutralises mentions', async () => {
     const box = captureGitHub();
     await worker.fetch(makeRequest('POST', '/feedback', { title: 'x', description: 'hi @octocat',
-      context: { name: 'x\n\n</details>\n\n# Pwned @octocat', path: 'a\\|b', screen: '1920x1080 @1x', zoom: '@1.25x', digits: '@3xtra' } }), makeEnv());
+      context: { name: 'x\n\n</details>\n\n# Pwned @octocat', path: 'a\\|b' } }), makeEnv());
     const b = box.sent.body;
     assert.ok(!b.includes('</details>\n\n# Pwned'), 'newline breakout');
     assert.ok(b.includes('&lt;/details&gt;'), 'angle brackets escaped');
     assert.ok(b.includes('a\\\\\\|b'), 'backslash and pipe escaped');
     assert.ok(!/@octocat/.test(b), 'mentions neutralised');
-    assert.ok(b.includes('1920x1080 @1x') && b.includes('@1.25x'), 'a screen\'s @1x is left as it is');
-    assert.ok(b.includes('@\u200B3xtra'), 'a name can start with a digit');
     assert.ok(b.includes('hi @​octocat'), 'description mention neutralised');
     const box2 = captureGitHub();
     await worker.fetch(makeRequest('POST', '/feedback', { title: 'x', description: 'me@example.com fn@file.js' }), makeEnv());
