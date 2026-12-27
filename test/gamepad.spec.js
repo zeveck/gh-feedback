@@ -107,6 +107,25 @@ test.describe('gamepad', () => {
     expect(await q(page, '#ghf-title', 'value')).toBe('Mine');
   });
 
+  test('A on a button that closes the form closes it as it\'s let go, so the page never takes it as a press', async ({ page }) => {
+    await page.route('**/feedback', (route) => route.fulfill({ status: 201, contentType: 'application/json', body: JSON.stringify({ issueNumber: 3, issueUrl: 'https://github.com/test/repo/issues/3' }) }));
+    await addForm(page);
+    const isOpen = () => page.evaluate(() => document.getElementById('v').isOpen);
+    for (const done of [false, true]) {
+      if (done) {
+        await page.evaluate(() => { const v = document.getElementById('v'); v.open(); v.shadowRoot.querySelector('#ghf-title').value = 'x'; v.shadowRoot.querySelector('.submit-btn').click(); });
+        await page.waitForFunction(() => document.getElementById('v').shadowRoot.querySelector('.success-msg')?.style.display === 'block');
+      }
+      await frames(page);
+      await page.evaluate((done) => { const s = document.getElementById('v').shadowRoot, all = s.querySelectorAll('[data-closes]'); (done ? all[all.length - 1] : all[0]).focus(); }, done);
+      await page.evaluate(() => window.__pad.press(0));
+      await frames(page);
+      expect(await isOpen()).toBe(true);
+      await page.evaluate(() => window.__pad.release(0));
+      await page.waitForFunction(() => !document.getElementById('v').isOpen);
+    }
+  });
+
   test('X clears the description, B closes, and the press that opened it does nothing', async ({ page }) => {
     await page.evaluate(() => window.__pad.press(0));       // A held as the form opens (it opened it)
     await addForm(page);
