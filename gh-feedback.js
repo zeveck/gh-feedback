@@ -574,7 +574,7 @@ const shadowFieldsDisabled = (el) => el.shadowRoot?.querySelector('#ghf-desc')?.
 function titleFromText(text, max = 80, words = 8) {
   // Its first line, without a list's number or dash; then up to its first full stop.
   // (No lookbehind: Safari before 16.4 can't read a file with one.)
-  const line = text.replace(/^(?:\d+[.)]\s+|[^\p{L}\p{N}]+)+/u, '').split(/[\r\n]/)[0].trim();
+  const line = text.trim().replace(/^(?:(?:\d+[.)]|[-*•…]|\.{2,})\s+)+/, '').split(/[\r\n]/)[0].trim();
   let first = (line.match(/^.*?[.!?]+(?=\s|$)/) || [line])[0];
   const all = first.split(/\s+/);
   const more = !/[.!?]$/.test(first) && all.length > words;

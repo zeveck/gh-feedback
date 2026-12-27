@@ -108,6 +108,7 @@ test.describe('voice', () => {
     expect(await send('Something else.', 'My title')).toBe('My title');
     expect(await send('1. Open the door\n2. Fall through')).toBe('Open the door');
     expect(await send('... it broke')).toBe('it broke');
+    expect(await send('"Play" does nothing')).toBe('"Play" does nothing');
     const long = await send('x'.repeat(60) + ' ' + 'y'.repeat(60) + '.');
     expect(long).toBe('x'.repeat(60) + '…');
   });
