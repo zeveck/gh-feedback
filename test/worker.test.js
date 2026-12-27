@@ -627,6 +627,39 @@ describe('gh-feedback worker', () => {
       }
     });
 
+    it('check: says whether a report could be filed, afresh each time, and files nothing', async () => {
+      const ask = async (env) => { const res = await worker.fetch(makeRequest('POST', '/feedback', { check: true, repo: 'zeveck/check-me' }), env); return [res.status, await res.json()]; };
+      const env = appEnv({ GITHUB_REPO: undefined, ALLOWED_REPOS: 'zeveck/check-me' });
+      let calls = [];
+      const github = (over = {}) => {
+        const files = fakeGitHub(over), app = globalThis.fetch;
+        calls = files;
+        globalThis.fetch = async (url, init = {}) => {
+          const u = new URL(url), j = (status, body) => { calls.push({ method: init.method || 'GET', path: u.pathname }); return new Response(JSON.stringify(body), { status }); };
+          if (u.pathname === '/app') return j(200, { slug: 'my-reports', owner: { login: 'zeveck' } });
+          if (u.pathname === '/repos/zeveck/check-me') return j(over.status || 200, { has_issues: true, archived: false, ...over.repo });
+          return app(url, init);
+        };
+      };
+      github();
+      assert.deepStrictEqual(await ask(env), [200, { ready: true }]);
+      github({ installed: false });     // taken off the repo since: the kept token doesn't hide it
+      assert.deepStrictEqual(await ask(env), [200, { ready: false, reason: 'not_installed', error: 'The reporting app isn\'t installed on this repository',
+        app: 'my-reports', install: 'https://github.com/apps/my-reports/installations/new', owner: 'zeveck' }]);
+      for (const [over, reason] of [[{ repo: { has_issues: false } }, 'issues_off'], [{ repo: { archived: true } }, 'archived'], [{ status: 404 }, 'not_found'], [{ status: 500 }, 'github']]) {
+        github(over);
+        const [status, body] = await ask(env);
+        assert.deepStrictEqual([status, body.ready, body.reason], [200, false, reason]);
+        assert.ok(!calls.some(c => c.path.endsWith('/issues')), 'filed nothing');
+      }
+      const at = globalThis.fetch;     // suspended on GitHub, to stop spam say
+      globalThis.fetch = async (url, init) => (String(url).endsWith('/installation') ? new Response(JSON.stringify({ id: 77, suspended_at: '2026-01-01T00:00:00Z' })) : at(url, init));
+      assert.strictEqual((await ask(env))[1].reason, 'suspended');
+      github();
+      assert.strictEqual((await ask(appEnv({ GITHUB_REPO: undefined, ALLOWED_REPOS: 'zeveck/other' })))[0], 403);
+      assert.deepStrictEqual(await ask(makeEnv({ GITHUB_REPO: 'zeveck/check-me' })), [200, { ready: true }]);   // with GITHUB_TOKEN
+    });
+
     it('says plainly when the app isn\'t installed on the repo', async () => {
       fakeGitHub({ installed: false });
       const res = await worker.fetch(makeRequest('POST', '/feedback', validBody()), appEnv({ GITHUB_REPO: 'zeveck/not-installed' }));
