@@ -235,6 +235,7 @@ The component exposes CSS custom properties that you can override from the host 
 |----------|---------------|--------------|-------------|
 | `--gh-feedback-primary` | `#238636` | `#238636` | Primary/accent color (submit button, FAB) |
 | `--gh-feedback-primary-hover` | `#2ea043` | `#2ea043` | Hover state for primary color |
+| `--gh-feedback-primary-text` | `#ffffff` | `#ffffff` | Text on the primary color. The `color` attribute sets it: white, or dark on a light color |
 | `--gh-feedback-bg` | `#ffffff` | `#1c2128` | Popup background |
 | `--gh-feedback-text` | `#1f2328` | `#e6edf3` | Text color |
 | `--gh-feedback-border` | `#d1d9e0` | `#444c56` | Border color |
@@ -242,7 +243,7 @@ The component exposes CSS custom properties that you can override from the host 
 | `--gh-feedback-error` | `#d1242f` | `#d1242f` | Error message color |
 | `--gh-feedback-success` | `#238636` | `#238636` | Success message color |
 | `--gh-feedback-fab-bg` | (primary) | (primary) | FAB background (overrides primary for FAB only) |
-| `--gh-feedback-fab-text` | `#ffffff` | `#ffffff` | FAB icon/text color |
+| `--gh-feedback-fab-text` | primary text | primary text | FAB icon/text color |
 
 Override example:
 
